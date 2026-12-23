@@ -1,0 +1,130 @@
+/**
+ * ===========================================================================
+ * FixMate API — application entry point.
+ * ===========================================================================
+ *
+ * Express 5 (ESM) + MongoDB (shares BetterAuth's `user` collection).
+ * The app is assembled here; logic lives in modules:
+ *
+ *   config/db.js            MongoDB connection, indexes, collections()
+ *   middleware/error.js     ApiError, notFoundHandler, errorHandler
+ *   middleware/auth.js      requireAuth / requireRole / optionalAuth (JWT)
+ *   middleware/validate.js  Zod validate/validateQuery, parsePagination, assertEnv
+ *   validators/schemas.js   Zod schemas for every incoming payload/query
+ *   controllers/*.js        One file per resource
+ *   routes/*.js             Router wiring (order matters: static paths before /:id)
+ *
+ * Run:  npm start       → node index.js
+ * Dev:  npm run dev     → node --watch index.js
+ * Test: npm run test:api
+ *
+ * Deployment: vercel.json mounts this file as a service (see README).
+ */
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import {
+  ApiError,
+  notFoundHandler,
+  errorHandler,
+} from "./middleware/error.js";
+import { assertEnv } from "./middleware/validate.js";
+import { connectDB } from "./config/db.js";
+import apiRoutes from "./routes/index.js";
+
+const app = express();
+
+/* ---- CORS: allow-list from environment variables ------------------------- *
+ * CLIENT_URL is a comma separated list of permitted client origins.
+ * No Origin header = server-to-server / curl / Stripe webhook → allowed.
+ * credentials:false — the API authenticates with a Bearer token, not cookies. */
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin))
+        return callback(null, true);
+      callback(new ApiError(403, `Origin ${origin} is not allowed by CORS`));
+    },
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    credentials: false,
+  }),
+);
+
+/* ---- Lightweight access log --------------------------------------------- */
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on("finish", () => {
+    console.log(
+      `${req.method} ${req.originalUrl} -> ${res.statusCode} (${Date.now() - start}ms)`,
+    );
+  });
+  next();
+});
+
+/* ---- JSON body parsing ---------------------------------------------------- *
+ * NOTE (next stage): the Stripe webhook route must be registered BEFORE this
+ * line with express.raw(), because signature verification needs the raw body. */
+app.use(express.json({ limit: "10mb" }));
+
+/* ---- System routes -------------------------------------------------------- */
+app.get("/health", (req, res) => {
+  res.json({
+    success: true,
+    service: "fixmate-server",
+    uptime: process.uptime(),
+  });
+});
+
+// So GET / on the deployed domain isn't a 404.
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "FixMate API is running.",
+    endpoints: { health: "/health", api: "/api" },
+  });
+});
+
+app.get("/api", (req, res) => {
+  res.json({
+    success: true,
+    message: "FixMate API",
+    docs: [
+      "GET /health",
+      "GET /api/auth/me",
+      "GET /api/services",
+      "GET /api/bookings",
+      "GET /api/payments",
+      "GET /api/admin/stats",
+      "GET /api/profile",
+    ],
+  });
+});
+
+/* ---- Resource routes ------------------------------------------------------ */
+app.use("/api", apiRoutes);
+
+/* ---- Fallbacks: JSON 404 + central error handler -------------------------- */
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+/* ---- Boot: validate credentials → connect → listen ------------------------ */
+const port = process.env.PORT || 5000;
+
+async function boot() {
+  assertEnv("MONGODB_URI", "JWT_SECRET");
+  await connectDB();
+  app.listen(port, () => {
+    console.log(`FixMate API listening on http://localhost:${port}`);
+  });
+}
+
+boot().catch((err) => {
+  console.error("Failed to start server:", err.message);
+  process.exit(1);
+});
