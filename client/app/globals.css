@@ -155,3 +155,139 @@ a {
   font-size: 0.875rem;
   text-align: center;
 }
+
+/* ---- auth pages ---- */
+.auth-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 32px 16px;
+  background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%);
+}
+
+.auth-card {
+  width: min(420px, 100%);
+  background: #fff;
+  border-radius: 16px;
+  padding: 32px 28px;
+  box-shadow: 0 24px 64px rgba(2, 6, 23, 0.35);
+}
+
+.auth-brand {
+  display: inline-block;
+  font-weight: 800;
+  font-size: 1.125rem;
+  color: #2563eb;
+  letter-spacing: -0.01em;
+  margin-bottom: 18px;
+}
+
+.auth-form h1 {
+  margin: 0 0 6px;
+  font-size: 1.5rem;
+}
+
+.auth-sub {
+  margin: 0 0 20px;
+  color: #64748b;
+  font-size: 0.9375rem;
+}
+
+.field {
+  display: block;
+  margin-bottom: 14px;
+}
+
+.field > span {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font-size: 0.9375rem;
+  font-family: inherit;
+  background: #f8fafc;
+}
+
+.input:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+  border-color: #2563eb;
+  background: #fff;
+}
+
+.role-pills {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pill {
+  text-align: left;
+  padding: 10px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 0.875rem;
+  font-family: inherit;
+  cursor: pointer;
+  color: #334155;
+}
+
+.pill-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.btn-block {
+  width: 100%;
+  text-align: center;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.9375rem;
+}
+
+.btn-block:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.form-error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.875rem;
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin: 0 0 14px;
+}
+
+.auth-alt {
+  margin: 16px 0 0;
+  font-size: 0.875rem;
+  color: #64748b;
+  text-align: center;
+}
+
+.auth-alt a {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.session-link-placeholder {
+  display: inline-block;
+  width: 84px;
+  height: 42px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+}

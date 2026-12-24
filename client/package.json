@@ -5,9 +5,15 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test:auth": "node scripts/auth-flow.mjs",
+    "seed:admin": "node scripts/seed-admin.mjs"
   },
   "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.32",
+    "better-auth": "^1.7.32",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.10.1",
     "next": "16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

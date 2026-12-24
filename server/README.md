@@ -64,16 +64,20 @@ npm run test:api   # 49-check smoke suite (server must be running)
 
 ### Troubleshooting: `querySrv ECONNREFUSED … 127.0.0.1`
 
-Node's c-ares resolver is using a **local DNS proxy (127.0.0.1) that is not
-running** — usually a VPN/proxy tool that was closed. Windows itself resolves
-fine (it uses 8.8.8.8), which is why browsers work while Node fails.
-Fix: restart that tool, or run with public resolvers:
+Node's c-ares resolver may point at a **local DNS proxy (127.0.0.1) that is
+not running** — usually a VPN/proxy tool that was closed. Windows itself
+resolves fine (it uses the OS resolver), which is why browsers work while
+Node fails. **This is handled automatically**: `config/db.js` probes the
+cluster's SRV record at boot and, on infrastructure failures, switches to
+public resolvers (8.8.8.8, 1.1.1.1, 8.8.4.4, 9.9.9.9) with a bounded retry
+— healthy machines pay nothing. Manual last resort:
 
 ```bash
 node -e "require('node:dns').setServers(['8.8.8.8','1.1.1.1']); import('./index.js')"
 ```
 
-(The test suite already does this internally.)
+(The test suites apply the same fix internally; the client has its own
+three-layer version — see `client/README.md`.)
 
 ## API (implemented in this stage)
 

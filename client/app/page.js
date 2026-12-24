@@ -1,4 +1,5 @@
-import { API_URL } from "@/lib/api";
+import { API_URL } from "@/lib/api"
+import { SessionLink } from "@/components/session-link";
 
 /**
  * Home page (server component): hero + live service catalog.
@@ -37,9 +38,12 @@ export default async function HomePage() {
             Book verified technicians for smartphone, laptop, AC and appliance
             repairs — transparent prices, tracked jobs, secure payments.
           </p>
-          <a className="btn-primary" href="/services">
-            Browse services
-          </a>
+          <div className="hero-actions">
+            <a className="btn-primary" href="/services">
+              Browse services
+            </a>
+            <SessionLink />
+          </div>
         </div>
       </header>
 
