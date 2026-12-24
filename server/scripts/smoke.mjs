@@ -10,8 +10,16 @@
  * Asserts zero data residue (collection counts identical before/after).
  */
 import "dotenv/config";
+import http from "node:http";
+import dns from "node:dns";
 import jwt from "jsonwebtoken";
 import { MongoClient } from "mongodb";
+
+// Tests must not depend on the machine's local resolver: if the OS DNS proxy
+// on 127.0.0.1 is down (VPN/proxy tool closed), Node's c-ares falls back to
+// it and every lookup fails with ECONNREFUSED. Public resolvers keep the run
+// deterministic; the application code itself does not touch DNS config.
+dns.setServers(["8.8.8.8", "1.1.1.1"]);
 
 const BASE = process.env.SMOKE_BASE_URL || "http://localhost:5000";
 const SECRET = process.env.JWT_SECRET;
@@ -204,7 +212,7 @@ async function main() {
     const raw = (path, origin) =>
       new Promise((resolve) => {
         const url = new URL(path, BASE);
-        const req = require("node:http").request(
+        const req = http.request(
           { hostname: url.hostname, port: url.port, path: url.pathname, headers: origin ? { Origin: origin } : {} },
           (res) => resolve(res.statusCode),
         );
@@ -312,9 +320,11 @@ async function main() {
       });
       check("booking visible to its customer", ownerOk.status === 200, `got ${ownerOk.status}`);
 
+      // Stranger = a real account that is neither party AND not an admin
+      // (admins are intentionally allowed to view any booking).
       const stranger = await users.findOne({
         email: { $nin: [anyBooking.customerEmail, anyBooking.technicianEmail] },
-        role: { $in: KNOWN_ROLES },
+        role: { $in: ["customer", "technician"] },
       });
       if (stranger) {
         const strangerRes = await call(`/api/bookings/${anyBooking._id}`, {
