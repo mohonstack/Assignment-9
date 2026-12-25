@@ -46,3 +46,29 @@ export async function api(path, { method = "GET", token, body } = {}) {
 
   return data;
 }
+
+/**
+ * Mints a short-lived JWT for the Express API from the current BetterAuth
+ * session (POST /api/token is server-only and holds JWT_SECRET — the browser
+ * never sees it). Called before every authenticated API request.
+ */
+export async function getToken() {
+  const res = await fetch("/api/token", { method: "POST", cache: "no-store" });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.token) {
+    const error = new Error(data?.error || "Could not verify your session.");
+    error.status = res.status;
+    throw error;
+  }
+  return data.token;
+}
+
+/**
+ * `api()` for private endpoints: mints a fresh Bearer token from the session
+ * cookie first. The Express API re-reads the caller + role from MongoDB on
+ * every call, so the token only proves who is asking — never what they may do.
+ */
+export async function authedApi(path, options = {}) {
+  const token = await getToken();
+  return api(path, { ...options, token });
+}

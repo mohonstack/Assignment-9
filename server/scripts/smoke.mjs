@@ -67,6 +67,7 @@ async function main() {
   const db = client.db(process.env.MONGODB_DB_NAME || "fixmate");
   const users = db.collection("user");
   const bookingsCol = db.collection("bookings");
+  const servicesCol = db.collection("services");
 
   const customer = await users.findOne({ role: "customer" });
   const technician = await users.findOne({ role: "technician" });
@@ -395,8 +396,314 @@ async function main() {
     check("GET /api/admin/users as customer -> 403", listBlocked.status === 403, `got ${listBlocked.status}`);
   }
 
-  // ---- 9. zero residue -----------------------------------------------------
-  console.log("\n9. data integrity");
+  // ---- 9. services (writes, ownership, moderation) -------------------------
+  console.log("\n9. services (writes + moderation)");
+  if (customer && technician && admin) {
+    const validService = {
+      title: "Smoke Test Service",
+      category: "Smartphone",
+      description: "A temporary listing created and removed by the API smoke suite.",
+      image: "https://i.ibb.co/example/smoke-test.jpg",
+      basePrice: 25,
+      estimatedDuration: "1 hour",
+      serviceMode: "Home Visit",
+      serviceArea: "Smoke Test Area",
+    };
+
+    // auth + role gates on create
+    const noTok = await call("/api/services", { method: "POST", body: validService });
+    check("POST /api/services without token -> 401", noTok.status === 401, `got ${noTok.status}`);
+    const asCustomer = await call("/api/services", { method: "POST", token: tCustomer, body: validService });
+    check("POST /api/services as customer -> 403", asCustomer.status === 403, `got ${asCustomer.status}`);
+    const asAdmin = await call("/api/services", { method: "POST", token: tAdmin, body: validService });
+    check("POST /api/services as admin -> 403 (technicians only)", asAdmin.status === 403, `got ${asAdmin.status}`);
+
+    // Zod validation
+    const invalid = await call("/api/services", {
+      method: "POST",
+      token: tTechnician,
+      body: { ...validService, title: "x", basePrice: -5, category: "Bogus", serviceMode: "Teleport" },
+    });
+    check("POST invalid service payload -> 400", invalid.status === 400, `got ${invalid.status}`);
+    const badImage = await call("/api/services", {
+      method: "POST",
+      token: tTechnician,
+      body: { ...validService, image: "javascript:alert(1)" },
+    });
+    check("POST non-http image URL -> 400", badImage.status === 400, `got ${badImage.status}`);
+
+    // create — spoofed ownership/moderation fields in the body must be ignored
+    const created = await call("/api/services", {
+      method: "POST",
+      token: tTechnician,
+      body: {
+        ...validService,
+        technicianName: "Spoofed Name",
+        technicianEmail: admin.email,
+        approvalStatus: "approved",
+        isAvailable: false,
+      },
+    });
+    const svc = created.body?.service;
+    const id = svc?._id;
+    check("POST /api/services as technician -> 201", created.status === 201 && !!id, `got ${created.status}`);
+    check(
+      "new service is pending + available",
+      svc?.approvalStatus === "pending" && svc?.isAvailable === true,
+      `status=${svc?.approvalStatus} available=${svc?.isAvailable}`,
+    );
+    check(
+      "ownership/name come from DB identity, not the body",
+      svc?.technicianEmail === technician.email && svc?.technicianName === (technician.name || technician.email),
+      `got ${svc?.technicianEmail} / ${svc?.technicianName}`,
+    );
+    check(
+      "created document carries the exact assignment schema",
+      ["title", "category", "description", "image", "basePrice", "estimatedDuration", "serviceMode", "serviceArea", "technicianName", "technicianEmail", "approvalStatus", "isAvailable", "createdAt"].every(
+        (key) => key in (svc || {}),
+      ),
+      `keys=${Object.keys(svc || {}).join(",")}`,
+    );
+
+    // not public while pending
+    const pubPending = await call("/api/services?limit=100");
+    check(
+      "pending service absent from public catalog",
+      pubPending.status === 200 && !(pubPending.body?.services || []).some((s) => s._id === id),
+      `got ${pubPending.status}`,
+    );
+    const anonPending = await call(`/api/services/${id}`);
+    check("anonymous GET pending service -> 404", anonPending.status === 404, `got ${anonPending.status}`);
+    const ownerGet = await call(`/api/services/${id}`, { token: tTechnician });
+    check(
+      "owner GET own pending service -> 200",
+      ownerGet.status === 200 && ownerGet.body?.service?._id === id,
+      `got ${ownerGet.status}`,
+    );
+    const adminGet = await call(`/api/services/${id}`, { token: tAdmin });
+    check("admin GET pending service -> 200", adminGet.status === 200, `got ${adminGet.status}`);
+
+    // technician dashboard listing (own only)
+    const mine = await call("/api/services/mine", { token: tTechnician });
+    check(
+      "GET /api/services/mine -> only own services + includes new",
+      mine.status === 200 &&
+        (mine.body?.services || []).some((s) => s._id === id) &&
+        (mine.body?.services || []).every((s) => s.technicianEmail === technician.email),
+      `got ${mine.status}`,
+    );
+    const mineNoTok = await call("/api/services/mine");
+    check("GET /api/services/mine without token -> 401", mineNoTok.status === 401, `got ${mineNoTok.status}`);
+    const mineCustomer = await call("/api/services/mine", { token: tCustomer });
+    check("GET /api/services/mine as customer -> 403", mineCustomer.status === 403, `got ${mineCustomer.status}`);
+
+    // another technician must not see or touch it
+    const otherTech = await users.findOne({ role: "technician", email: { $ne: technician.email } });
+    if (otherTech) {
+      const tOther = mint(otherTech.email);
+      const otherMine = await call("/api/services/mine", { token: tOther });
+      check(
+        "another technician's /mine excludes this service",
+        otherMine.status === 200 && !(otherMine.body?.services || []).some((s) => s._id === id),
+        `got ${otherMine.status}`,
+      );
+      const otherGet = await call(`/api/services/${id}`, { token: tOther });
+      check("another technician GET pending service -> 404", otherGet.status === 404, `got ${otherGet.status}`);
+      const otherPatch = await call(`/api/services/${id}`, {
+        method: "PATCH",
+        token: tOther,
+        body: { title: "Hijacked listing" },
+      });
+      check("another technician PATCH -> 403", otherPatch.status === 403, `got ${otherPatch.status}`);
+      const otherDelete = await call(`/api/services/${id}`, { method: "DELETE", token: tOther });
+      check("another technician DELETE -> 403", otherDelete.status === 403, `got ${otherDelete.status}`);
+      const otherToggle = await call(`/api/services/${id}/availability`, { method: "PATCH", token: tOther });
+      check("another technician toggle -> 403", otherToggle.status === 403, `got ${otherToggle.status}`);
+    } else {
+      check("second-technician fixture available", false, "need two technician accounts");
+    }
+
+    // owner edits stay pending; moderation fields cannot be patched directly
+    const edit = await call(`/api/services/${id}`, {
+      method: "PATCH",
+      token: tTechnician,
+      body: { title: "Smoke Test Service (edited)" },
+    });
+    check(
+      "PATCH own service -> 200 + pending",
+      edit.status === 200 && edit.body?.service?.approvalStatus === "pending" && edit.body?.service?.title === "Smoke Test Service (edited)",
+      `got ${edit.status} status=${edit.body?.service?.approvalStatus}`,
+    );
+    const sneaky = await call(`/api/services/${id}`, {
+      method: "PATCH",
+      token: tTechnician,
+      body: { approvalStatus: "approved", isAvailable: false },
+    });
+    check("PATCH approvalStatus/isAvailable directly -> 400", sneaky.status === 400, `got ${sneaky.status}`);
+
+    // admin moderation: only admins, only valid statuses
+    const modCustomer = await call(`/api/admin/services/${id}`, {
+      method: "PATCH",
+      token: tCustomer,
+      body: { approvalStatus: "approved" },
+    });
+    check("moderation as customer -> 403", modCustomer.status === 403, `got ${modCustomer.status}`);
+    const modTech = await call(`/api/admin/services/${id}`, {
+      method: "PATCH",
+      token: tTechnician,
+      body: { approvalStatus: "approved" },
+    });
+    check("moderation as technician -> 403", modTech.status === 403, `got ${modTech.status}`);
+    const modBad = await call(`/api/admin/services/${id}`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { approvalStatus: "pending" },
+    });
+    check("moderation invalid status -> 400", modBad.status === 400, `got ${modBad.status}`);
+    const approve = await call(`/api/admin/services/${id}`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { approvalStatus: "approved" },
+    });
+    check(
+      "admin approve -> 200 approved",
+      approve.status === 200 && approve.body?.service?.approvalStatus === "approved",
+      `got ${approve.status}`,
+    );
+
+    // approved + available -> public
+    const pubApproved = await call("/api/services?limit=100");
+    check(
+      "approved+available service in public catalog",
+      (pubApproved.body?.services || []).some((s) => s._id === id),
+      `got ${pubApproved.status}`,
+    );
+    const anonApproved = await call(`/api/services/${id}`);
+    check(
+      "anonymous GET approved service -> 200 + technician block",
+      anonApproved.status === 200 &&
+        anonApproved.body?.service?._id === id &&
+        typeof anonApproved.body?.technician?.name === "string",
+      `got ${anonApproved.status}`,
+    );
+
+    // editing an approved service sends it back to pending
+    const reEdit = await call(`/api/services/${id}`, {
+      method: "PATCH",
+      token: tTechnician,
+      body: { description: "Edited after approval — must re-enter the moderation queue." },
+    });
+    check(
+      "editing an approved service resets it to pending",
+      reEdit.status === 200 && reEdit.body?.service?.approvalStatus === "pending",
+      `got ${reEdit.status} status=${reEdit.body?.service?.approvalStatus}`,
+    );
+    const anonAfterEdit = await call(`/api/services/${id}`);
+    check("re-pending service hidden from public again -> 404", anonAfterEdit.status === 404, `got ${anonAfterEdit.status}`);
+
+    // availability toggle: hides from public, keeps approval state
+    await call(`/api/admin/services/${id}`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { approvalStatus: "approved" },
+    });
+    const off = await call(`/api/services/${id}/availability`, { method: "PATCH", token: tTechnician });
+    check(
+      "toggle availability -> isAvailable false, stays approved",
+      off.status === 200 && off.body?.service?.isAvailable === false && off.body?.service?.approvalStatus === "approved",
+      `got ${off.status}`,
+    );
+    const anonOff = await call(`/api/services/${id}`);
+    check("unavailable service hidden from public -> 404", anonOff.status === 404, `got ${anonOff.status}`);
+    const on = await call(`/api/services/${id}/availability`, { method: "PATCH", token: tTechnician });
+    check(
+      "toggle again -> available, back in public",
+      on.status === 200 && on.body?.service?.isAvailable === true,
+      `got ${on.status}`,
+    );
+
+    // reject flow
+    const reject = await call(`/api/admin/services/${id}`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { approvalStatus: "rejected" },
+    });
+    check(
+      "admin reject -> 200 rejected",
+      reject.status === 200 && reject.body?.service?.approvalStatus === "rejected",
+      `got ${reject.status}`,
+    );
+    const anonRejected = await call(`/api/services/${id}`);
+    check("rejected service hidden from public -> 404", anonRejected.status === 404, `got ${anonRejected.status}`);
+    const ownerRejected = await call(`/api/services/${id}`, { token: tTechnician });
+    check(
+      "owner still sees rejected service -> 200",
+      ownerRejected.status === 200 && ownerRejected.body?.service?.approvalStatus === "rejected",
+      `got ${ownerRejected.status}`,
+    );
+
+    // admin inventory
+    const adminListTech = await call("/api/admin/services", { token: tTechnician });
+    check("GET /api/admin/services as technician -> 403", adminListTech.status === 403, `got ${adminListTech.status}`);
+    const adminList = await call("/api/admin/services?status=rejected&limit=100", { token: tAdmin });
+    check(
+      "GET /api/admin/services as admin -> 200 + includes service + counts",
+      adminList.status === 200 &&
+        (adminList.body?.services || []).some((s) => s._id === id) &&
+        (adminList.body?.services || []).every((s) => s.approvalStatus === "rejected") &&
+        typeof adminList.body?.counts?.pending === "number" &&
+        adminList.body.counts.all >= adminList.body.services.length,
+      `got ${adminList.status}`,
+    );
+    const adminBadFilter = await call("/api/admin/services?status=bogus", { token: tAdmin });
+    check("admin services invalid status filter -> 400", adminBadFilter.status === 400, `got ${adminBadFilter.status}`);
+    const modBadId = await call("/api/admin/services/not-an-id", {
+      method: "PATCH",
+      token: tAdmin,
+      body: { approvalStatus: "approved" },
+    });
+    check("moderation malformed id -> 400", modBadId.status === 400, `got ${modBadId.status}`);
+    const modMissing = await call("/api/admin/services/000000000000000000000000", {
+      method: "PATCH",
+      token: tAdmin,
+      body: { approvalStatus: "approved" },
+    });
+    check("moderation missing service -> 404", modMissing.status === 404, `got ${modMissing.status}`);
+
+    // delete: owner or admin only
+    const delCustomer = await call(`/api/services/${id}`, { method: "DELETE", token: tCustomer });
+    check("DELETE service as customer -> 403", delCustomer.status === 403, `got ${delCustomer.status}`);
+    const del = await call(`/api/services/${id}`, { method: "DELETE", token: tTechnician });
+    check("owner DELETE service -> 200", del.status === 200 && del.body?.success === true, `got ${del.status}`);
+    const afterDel = await call(`/api/services/${id}`, { token: tTechnician });
+    check("deleted service gone -> 404", afterDel.status === 404, `got ${afterDel.status}`);
+
+    // upload endpoint: JWT + role guards, Zod validation, honest 503 without a key
+    const tinyPng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const upNoTok = await call("/api/upload/imgbb", { method: "POST", body: { image: tinyPng } });
+    check("POST /api/upload/imgbb without token -> 401", upNoTok.status === 401, `got ${upNoTok.status}`);
+    const upCustomer = await call("/api/upload/imgbb", { method: "POST", token: tCustomer, body: { image: tinyPng } });
+    check("POST /api/upload/imgbb as customer -> 403", upCustomer.status === 403, `got ${upCustomer.status}`);
+    const upBad = await call("/api/upload/imgbb", {
+      method: "POST",
+      token: tTechnician,
+      body: { image: "not-an-image" },
+    });
+    check("upload non-image payload -> 400", upBad.status === 400, `got ${upBad.status}`);
+    const upValid = await call("/api/upload/imgbb", { method: "POST", token: tTechnician, body: { image: tinyPng } });
+    check(
+      "upload valid image -> 201 (ImgBB) or 503 (no API key configured)",
+      upValid.status === 201 || upValid.status === 503,
+      `got ${upValid.status} ${upValid.body?.message || ""}`,
+    );
+    if (upValid.status === 201) {
+      check("upload returns an https URL", /^https:\/\//.test(upValid.body?.url || ""), `got ${upValid.body?.url}`);
+    }
+  }
+
+  // ---- 10. zero residue ----------------------------------------------------
+  console.log("\n10. data integrity");
   {
     const counts1 = {
       user: await users.countDocuments(),

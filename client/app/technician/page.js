@@ -1,3 +1,5 @@
+import Link from "next/link"
+
 import { AuthGuard } from "@/components/auth-guard"
 import { SignOutButton } from "@/components/sign-out-button"
 
@@ -29,9 +31,13 @@ export default function TechnicianPage() {
             <section className="card">
               <h3>Services &amp; earnings</h3>
               <p className="meta">
-                Manage the services you offer and track your earnings. Full
-                views arrive with the dashboards stage.
+                Create, edit and manage the services you offer. New and edited
+                listings go live after admin approval — you can also hide or
+                remove a listing at any time.
               </p>
+              <Link href="/technician/services" className="btn-primary card-action">
+                Manage my services
+              </Link>
             </section>
 
             <section className="card">

@@ -1,7 +1,5 @@
 "use client"
 
-import { useRouter } from "next/navigation"
-
 import { authClient } from "@/lib/auth-client"
 
 /**
@@ -9,12 +7,12 @@ import { authClient } from "@/lib/auth-client"
  * (httpOnly cookie), then returns to the marketing page.
  */
 export function SignOutButton({ className = "btn-primary" }) {
-  const router = useRouter()
-
   async function handleSignOut() {
     await authClient.signOut()
-    router.replace("/")
-    router.refresh()
+    // Full navigation (not router.replace): once the session is cleared,
+    // AuthGuard on the protected page would otherwise race to /sign-in
+    // before the client-side navigation to "/" lands.
+    window.location.replace("/")
   }
 
   return (

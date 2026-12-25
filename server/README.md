@@ -14,7 +14,7 @@ middleware/validate.js    validate / validateQuery (Zod), parsePagination, asser
 validators/schemas.js     Zod schemas for every incoming payload & query string
 controllers/*.js          One controller per resource
 routes/*.js               Router wiring (static paths registered before /:id)
-scripts/smoke.mjs         49-check API test suite (npm run test:api)
+scripts/smoke.mjs         98-check API test suite (npm run test:api)
 ```
 
 ## The four application collections
@@ -38,6 +38,20 @@ BetterAuth additionally owns `session`, `account`, `verification` — this API n
   the API authenticates with a Bearer token, not cookies.
 - All input validated with Zod (`validate` for bodies, `validateQuery` for queries).
 - Boot fails fast when `MONGODB_URI` or `JWT_SECRET` is missing (`assertEnv`).
+- **Services ownership** is taken from `req.user` (re-read from MongoDB), never
+  from the request body: a technician always writes listings under their own
+  `technicianName` / `technicianEmail`. Zod strips unknown keys, so a client
+  cannot set `approvalStatus`, `isAvailable` or someone else's identity.
+- **Moderation is admin-only**: every technician create *and* content edit
+  stores `approvalStatus: "pending"` (uniformly in the controller); only
+  `PATCH /api/admin/services/:id` writes `approved` / `rejected`. The public
+  catalog and `GET /api/services/:id` return a listing only when it is
+  `approved` **and** `isAvailable`.
+- The availability toggle (`PATCH /api/services/:id/availability`) flips only
+  `isAvailable` — it never re-approves a pending/rejected listing.
+- **ImgBB uploads** go through the JWT-protected server proxy
+  (`POST /api/upload/imgbb`); the browser never sees `IMG_BB_API_KEY`. The
+  payload is validated before the key check (invalid → 400, unconfigured → 503).
 
 ## Environment
 
@@ -50,8 +64,11 @@ Copy `.env.example` → `.env` and fill in:
 | `JWT_SECRET` | shared secret for the client's `/api/token` minting |
 | `CLIENT_URL` | comma-separated allowed origins |
 | `PORT` | default 5000 |
+| `IMG_BB_API_KEY` | ImgBB API key — powers `POST /api/upload/imgbb` (uploads return 503 until set) |
 
-Later stages add `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `IMG_BB_API_KEY`.
+`IMG_BB_API_URL` (optional, default `https://api.imgbb.com`) overrides the
+ImgBB endpoint — used by the smoke suite against a local mock or by a staging
+proxy. Later stages add `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
 
 ## Run & test
 
@@ -59,7 +76,7 @@ Later stages add `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `IMG_BB_API_KEY`.
 npm install
 npm start          # node index.js   (boots: assertEnv → connectDB → listen)
 npm run dev        # node --watch index.js
-npm run test:api   # 49-check smoke suite (server must be running)
+npm run test:api   # 98-check smoke suite (99 with IMG_BB_API_KEY set) — server must be running
 ```
 
 ### Troubleshooting: `querySrv ECONNREFUSED … 127.0.0.1`
@@ -86,9 +103,17 @@ three-layer version — see `client/README.md`.)
 | GET | `/health` | – | uptime probe |
 | GET | `/`, `/api` | – | service index |
 | GET | `/api/auth/me` | Bearer | token introspection (identity from DB) |
-| GET | `/api/services` | – | public catalog: `q,category,mode,sort,page,limit` |
-| GET | `/api/services/categories` | – | distinct categories |
-| GET | `/api/services/:id` | optional | public, or owner/admin for pending listings |
+| GET | `/api/services` | – | public catalog: only approved + available; `q,category,mode,sort,page,limit` |
+| GET | `/api/services/categories` | – | distinct categories (public catalog) |
+| GET | `/api/services/mine` | technician | own listings, every status (`status` filter) |
+| POST | `/api/services` | technician | create listing → `pending`; technician fields from DB identity |
+| GET | `/api/services/:id` | optional | approved + available publicly (with `technician` card); owner/admin also see pending/rejected |
+| PATCH | `/api/services/:id` | owner or admin | content edit → resets `approvalStatus` to `pending` |
+| PATCH | `/api/services/:id/availability` | owner or admin | toggle `isAvailable` only |
+| DELETE | `/api/services/:id` | owner or admin | remove listing |
+| POST | `/api/upload/imgbb` | technician or admin | server-side ImgBB upload (base64 data URL or image URL) → `https` URL |
+| GET | `/api/admin/services` | admin | every listing + per-status counts (`status`, `q`, `page`, `limit`) |
+| PATCH | `/api/admin/services/:id` | admin | moderation: `{ approvalStatus: "approved" \| "rejected" }` |
 | GET | `/api/bookings?scope=` | Bearer | customer/technician/admin scoping |
 | GET | `/api/bookings/:id` | Bearer | customer, assigned technician or admin |
 | GET | `/api/payments?scope=` | Bearer | receipts / earnings / revenue |
@@ -108,6 +133,7 @@ webhook against the **deployed** URL.
 1. **Payments**: Stripe checkout / verify / webhook (webhook route must be
    registered *before* `express.json` so the raw body is available for
    signature verification) + `stripe` dependency.
-2. **Services writes**: create / edit / availability / delete / moderation.
-3. **Booking pipeline**: create + status state-machine (`NEXT_STATUS`).
-4. **Upload**: ImgBB server-side upload + admin role updates.
+2. **Booking pipeline**: create + status state-machine (`NEXT_STATUS`).
+3. **Dashboards**: customer bookings/payments, technician jobs/earnings,
+   admin stats / user-role management UI.
+4. **Profile editing** UI.

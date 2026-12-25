@@ -1,3 +1,5 @@
+import Link from "next/link"
+
 import { AuthGuard } from "@/components/auth-guard"
 import { SignOutButton } from "@/components/sign-out-button"
 
@@ -25,6 +27,9 @@ export default function AdminPage() {
                 Review, approve and reject technician service listings before
                 they go live.
               </p>
+              <Link href="/admin/services" className="btn-primary card-action">
+                Open moderation queue
+              </Link>
             </section>
 
             <section className="card">
