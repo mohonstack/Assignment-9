@@ -305,6 +305,18 @@ export const bookingStatusUpdateSchema = z
     }
   });
 
+/**
+ * POST /api/payments/checkout — customer initiates payment for their own
+ * completed + unpaid booking. Only `bookingId` is accepted; customer identity
+ * comes from `req.user` and the billed amount comes from the booking document.
+ */
+export const paymentCheckoutSchema = z.object({
+  bookingId: z
+    .string({ message: "Invalid booking id." })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, "Invalid booking id."),
+});
+
 /** ISO date ("YYYY-MM-DD") or full ISO timestamp (optional zone). */
 const PREFERRED_DATE_RE =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;

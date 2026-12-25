@@ -4,6 +4,7 @@
  * the `stripe` package; the unique `stripeSessionId` index they depend on is
  * already created by config/db.js.)
  */
+import { ObjectId } from "mongodb";
 import { ApiError } from "../middleware/error.js";
 import { collections } from "../config/db.js";
 import { parsePagination } from "../middleware/validate.js";
@@ -61,4 +62,56 @@ export async function listPayments(req, res) {
     pages: Math.ceil(total / limit),
     revenue,
   });
+}
+
+/**
+ * POST /api/payments/checkout — validates ownership and payment eligibility
+ * for a customer's booking before Stripe checkout.
+ *
+ * Security rules:
+ *   - route-level `requireRole("customer")`
+ *   - ownership is checked against `req.user.email` (never from request body)
+ *   - allowed ONLY when `status === "completed"`, `paymentStatus === "unpaid"`,
+ *     and `finalAmount > 0`
+ *   - responds 503 with a clear message until STRIPE_SECRET_KEY is configured
+ */
+export async function createCheckoutSession(req, res) {
+  const { bookingId } = req.body;
+  const { bookings } = collections();
+
+  const booking = await bookings.findOne({ _id: new ObjectId(bookingId) });
+  if (!booking) throw new ApiError(404, "Booking not found.");
+
+  if (booking.customerEmail !== req.user.email) {
+    throw new ApiError(403, "You can only pay for your own bookings.");
+  }
+  if (booking.status !== "completed") {
+    throw new ApiError(
+      409,
+      `Only completed bookings can be paid (this booking is ${booking.status}).`,
+    );
+  }
+  if (booking.paymentStatus !== "unpaid") {
+    throw new ApiError(409, "This booking has already been paid.");
+  }
+  if (
+    typeof booking.finalAmount !== "number" ||
+    !Number.isFinite(booking.finalAmount) ||
+    booking.finalAmount <= 0
+  ) {
+    throw new ApiError(409, "This booking does not have a valid final amount yet.");
+  }
+
+  if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_SECRET_KEY.trim()) {
+    throw new ApiError(
+      503,
+      "Online payments are not configured yet (STRIPE_SECRET_KEY is missing on the server).",
+    );
+  }
+
+  // Stripe SDK integration lands with the payments stage.
+  throw new ApiError(
+    503,
+    "Stripe checkout integration is not enabled on this server yet.",
+  );
 }

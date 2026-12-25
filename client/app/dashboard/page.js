@@ -84,8 +84,8 @@ function DashboardInner() {
             </p>
             <div className="row-actions">
               {(user?.role || "customer") === "customer" && (
-                <Link href="/dashboard/bookings" className="btn-primary btn-sm">
-                  My bookings
+                <Link href="/dashboard/customer" className="btn-primary btn-sm">
+                  Customer dashboard
                 </Link>
               )}
               {(user?.role || "customer") === "technician" && (

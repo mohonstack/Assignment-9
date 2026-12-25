@@ -6,7 +6,7 @@
  * who edits these values in the browser gains nothing.
  */
 export const ROLE_HOME = {
-  customer: "/dashboard",
+  customer: "/dashboard/customer",
   technician: "/dashboard/technician",
   admin: "/admin",
 }

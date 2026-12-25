@@ -180,7 +180,7 @@ export function BookingRequest({ service }) {
             {submitted.technicianName}. Preferred date: {formatDate(submitted.preferredDate)}.
           </p>
           <div className="row-actions">
-            <Link href="/dashboard/bookings" className="btn-primary btn-sm">
+            <Link href="/dashboard/customer/bookings" className="btn-primary btn-sm">
               View my bookings
             </Link>
             <Link href="/services" className="btn-ghost btn-sm">
@@ -199,7 +199,7 @@ export function BookingRequest({ service }) {
           {active.booking?.preferredDate ? (
             <p className="meta">Preferred date: {formatDate(active.booking.preferredDate)}</p>
           ) : null}
-          <Link href="/dashboard/bookings" className="btn-ghost btn-sm">
+          <Link href="/dashboard/customer/bookings" className="btn-ghost btn-sm">
             Manage my bookings
           </Link>
         </div>

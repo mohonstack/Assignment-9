@@ -872,8 +872,21 @@ async function main() {
     const cust = await call("/api/payments?scope=customer", { token: tCustomer });
     check(
       "scope=customer -> 200 + revenue total",
-      cust.status === 200 && typeof cust.body?.revenue === "number",
+      cust.status === 200 &&
+        typeof cust.body?.revenue === "number" &&
+        (cust.body?.payments || []).every((p) => p.customerEmail === customer.email),
       `got ${cust.status}`,
+    );
+
+    const spoofPayments = await call(
+      `/api/payments?scope=customer&customerEmail=${encodeURIComponent(admin.email)}&email=${encodeURIComponent(admin.email)}`,
+      { token: tCustomer },
+    );
+    check(
+      "payments query ignores spoofed email params",
+      spoofPayments.status === 200 &&
+        (spoofPayments.body?.payments || []).every((p) => p.customerEmail === customer.email),
+      `got ${spoofPayments.status}`,
     );
 
     const adminBlocked = await call("/api/payments?scope=admin", { token: tCustomer });
@@ -892,6 +905,171 @@ async function main() {
 
     const bad = await call("/api/payments?scope=superuser", { token: tCustomer });
     check("invalid scope -> 400", bad.status === 400, `got ${bad.status}`);
+  }
+
+  // ---- 8b. customer dashboard stats + checkout guards ---------------------
+  console.log("\n8b. customer dashboard (stats + checkout guards)");
+  if (customer && technician && admin) {
+    const noTokStats = await call("/api/customer/stats");
+    check("GET /api/customer/stats without token -> 401", noTokStats.status === 401, `got ${noTokStats.status}`);
+    const techStatsBlocked = await call("/api/customer/stats", { token: tTechnician });
+    check("GET /api/customer/stats as technician -> 403", techStatsBlocked.status === 403, `got ${techStatsBlocked.status}`);
+    const adminStatsBlocked = await call("/api/customer/stats", { token: tAdmin });
+    check("GET /api/customer/stats as admin -> 403", adminStatsBlocked.status === 403, `got ${adminStatsBlocked.status}`);
+    const custStats0 = await call(
+      `/api/customer/stats?customerEmail=${encodeURIComponent(admin.email)}&email=${encodeURIComponent(admin.email)}`,
+      { token: tCustomer },
+    );
+    check(
+      "GET /api/customer/stats as customer -> 200 + shape",
+      custStats0.status === 200 &&
+        typeof custStats0.body?.stats?.bookings?.total === "number" &&
+        typeof custStats0.body?.stats?.bookings?.active === "number" &&
+        typeof custStats0.body?.stats?.bookings?.completed === "number" &&
+        typeof custStats0.body?.stats?.payments?.totalPaid === "number",
+      `got ${custStats0.status}`,
+    );
+
+    const spoofBookings = await call(
+      `/api/bookings?scope=customer&customerEmail=${encodeURIComponent(admin.email)}&email=${encodeURIComponent(admin.email)}`,
+      { token: tCustomer },
+    );
+    check(
+      "bookings query ignores spoofed email params",
+      spoofBookings.status === 200 &&
+        (spoofBookings.body?.bookings || []).every((b) => b.customerEmail === customer.email),
+      `got ${spoofBookings.status}`,
+    );
+
+    // Checkout guard checks with a temporary service + booking
+    const svcRes = await call("/api/services", {
+      method: "POST",
+      token: tTechnician,
+      body: {
+        title: "Smoke Checkout Service",
+        category: "Refrigerator",
+        description: "Temporary listing for verifying customer checkout eligibility guards.",
+        image: "https://i.ibb.co/example/smoke-checkout.jpg",
+        basePrice: 60,
+        estimatedDuration: "1 hour",
+        serviceMode: "Home Visit",
+        serviceArea: "Smoke Test Area",
+      },
+    });
+    const serviceId = svcRes.body?.service?._id;
+    if (serviceId) {
+      await call(`/api/admin/services/${serviceId}`, {
+        method: "PATCH",
+        token: tAdmin,
+        body: { approvalStatus: "approved" },
+      });
+
+      const bRes = await call("/api/bookings", {
+        method: "POST",
+        token: tCustomer,
+        body: {
+          serviceId,
+          phone: "+8801712345678",
+          address: "House 5, Road 7, Banani, Dhaka",
+          preferredDate: new Date().toISOString().slice(0, 10),
+          problemDescription: "The refrigerator freezer compartment is not cooling evenly anymore.",
+        },
+      });
+      const bookingId = bRes.body?.booking?._id;
+
+      if (bookingId) {
+        const custStats1 = await call("/api/customer/stats", { token: tCustomer });
+        check(
+          "customer total & active stats increment on new booking",
+          custStats1.body?.stats?.bookings?.total ===
+            (custStats0.body?.stats?.bookings?.total ?? 0) + 1 &&
+            custStats1.body?.stats?.bookings?.active ===
+              (custStats0.body?.stats?.bookings?.active ?? 0) + 1,
+          `${JSON.stringify(custStats0.body?.stats?.bookings)} -> ${JSON.stringify(custStats1.body?.stats?.bookings)}`,
+        );
+
+        const checkout = (body, token) => call("/api/payments/checkout", { method: "POST", token, body });
+
+        // Auth + role + validation
+        check("POST checkout without token -> 401", (await checkout({ bookingId })).status === 401);
+        check("POST checkout as technician -> 403", (await checkout({ bookingId }, tTechnician)).status === 403);
+        check("POST checkout as admin -> 403", (await checkout({ bookingId }, tAdmin)).status === 403);
+        check("POST checkout malformed id -> 400", (await checkout({ bookingId: "bad-id" }, tCustomer)).status === 400);
+        check(
+          "POST checkout missing booking -> 404",
+          (await checkout({ bookingId: "000000000000000000000000" }, tCustomer)).status === 404,
+        );
+
+        // Cannot pay another customer's booking
+        const otherCustomer = await users.findOne({
+          email: { $ne: customer.email },
+          role: { $nin: ["technician", "admin"] },
+        });
+        if (otherCustomer) {
+          check(
+            "POST checkout for another customer's booking -> 403",
+            (await checkout({ bookingId }, mint(otherCustomer.email))).status === 403,
+          );
+        }
+
+        // Cannot pay while requested / accepted / in-progress
+        check(
+          "POST checkout for requested booking -> 409",
+          (await checkout({ bookingId }, tCustomer)).status === 409,
+        );
+        await call(`/api/bookings/${bookingId}/status`, {
+          method: "PATCH",
+          token: tTechnician,
+          body: { status: "accepted" },
+        });
+        await call(`/api/bookings/${bookingId}/status`, {
+          method: "PATCH",
+          token: tTechnician,
+          body: { status: "in-progress" },
+        });
+        check(
+          "POST checkout for in-progress booking -> 409",
+          (await checkout({ bookingId }, tCustomer)).status === 409,
+        );
+
+        // Complete the booking -> completed + unpaid
+        await call(`/api/bookings/${bookingId}/status`, {
+          method: "PATCH",
+          token: tTechnician,
+          body: { status: "completed", finalAmount: 72 },
+        });
+
+        const custStats2 = await call("/api/customer/stats", { token: tCustomer });
+        check(
+          "customer completed & unpaidCompleted increment on completion",
+          custStats2.body?.stats?.bookings?.completed ===
+            (custStats0.body?.stats?.bookings?.completed ?? 0) + 1 &&
+            custStats2.body?.stats?.payments?.unpaidCompleted ===
+              (custStats0.body?.stats?.payments?.unpaidCompleted ?? 0) + 1,
+          `${JSON.stringify(custStats2.body?.stats)}`,
+        );
+
+        // Eligible booking -> honest 503 when Stripe is not configured
+        const eligible = await checkout({ bookingId }, tCustomer);
+        check(
+          "POST checkout for completed+unpaid booking -> 503 (Stripe not configured)",
+          eligible.status === 503,
+          `got ${eligible.status} ${eligible.body?.message || ""}`,
+        );
+
+        // Already-paid booking -> 409
+        await bookingsCol.updateOne({ _id: new ObjectId(bookingId) }, { $set: { paymentStatus: "paid" } });
+        check(
+          "POST checkout for already-paid booking -> 409",
+          (await checkout({ bookingId }, tCustomer)).status === 409,
+        );
+      }
+
+      await bookingsCol.deleteMany({ serviceId });
+      await servicesCol.deleteOne({ _id: new ObjectId(serviceId) });
+      const leftover = await bookingsCol.countDocuments({ serviceId });
+      check("customer checkout fixtures cleaned up", leftover === 0, `leftover=${leftover}`);
+    }
   }
 
   // ---- 9. admin ------------------------------------------------------------
