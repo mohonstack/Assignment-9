@@ -20,7 +20,11 @@ import { ObjectId } from "mongodb";
 import { ApiError } from "../middleware/error.js";
 import { collections } from "../config/db.js";
 import { parsePagination } from "../middleware/validate.js";
-import { ACTIVE_BOOKING_STATUSES } from "../validators/schemas.js";
+import {
+  ACTIVE_BOOKING_STATUSES,
+  BOOKING_STATUSES,
+  BOOKING_TRANSITIONS,
+} from "../validators/schemas.js";
 
 function parseId(id) {
   if (!ObjectId.isValid(id)) throw new ApiError(400, "Invalid booking id.");
@@ -137,30 +141,120 @@ export async function cancelBooking(req, res) {
 }
 
 /**
- * GET /api/bookings?scope=customer|technician|admin
+ * PATCH /api/bookings/:id/status — the service-owning technician advances
+ * or rejects a booking according to the strict state machine:
+ *   requested   -> accepted | rejected
+ *   accepted    -> in-progress
+ *   in-progress -> completed (requires finalAmount > 0)
+ * Terminal states (rejected, cancelled, completed) allow no further actions.
+ *
+ * Security (never trust the client):
+ *   - route-level `requireRole("technician")` rejects customers and admins
+ *   - ownership is checked against BOTH `booking.technicianEmail` AND the
+ *     live owning service document's `technicianEmail` (when it still exists)
+ *   - the MongoDB update is conditional on the previous status so concurrent
+ *     requests (e.g. customer cancel racing technician accept) cannot conflict
+ */
+export async function updateBookingStatus(req, res) {
+  const { bookings, services } = collections();
+  const _id = parseId(req.params.id);
+  const { status: nextStatus, finalAmount } = req.body;
+
+  const booking = await bookings.findOne({ _id });
+  if (!booking) throw new ApiError(404, "Booking not found.");
+
+  // Check both the booking snapshot and the live owning service document.
+  const service = ObjectId.isValid(booking.serviceId)
+    ? await services.findOne({ _id: new ObjectId(booking.serviceId) })
+    : null;
+  const ownsBooking = booking.technicianEmail === req.user.email;
+  const ownsService = !service || service.technicianEmail === req.user.email;
+  if (!ownsBooking || !ownsService) {
+    throw new ApiError(403, "Only the service-owning technician can update this booking.");
+  }
+
+  const allowed = BOOKING_TRANSITIONS[booking.status] || [];
+  if (allowed.length === 0) {
+    throw new ApiError(
+      409,
+      `No actions are allowed for ${booking.status} bookings.`,
+    );
+  }
+  if (!allowed.includes(nextStatus)) {
+    throw new ApiError(
+      409,
+      `Cannot change booking from ${booking.status} to ${nextStatus}. Allowed transition: ${allowed.join(" or ")}.`,
+    );
+  }
+
+  const $set = {
+    status: nextStatus,
+    updatedAt: new Date(),
+  };
+
+  if (nextStatus === "completed") {
+    if (typeof finalAmount !== "number" || !Number.isFinite(finalAmount) || finalAmount <= 0) {
+      throw new ApiError(400, "Final amount greater than 0 is required when completing a job.");
+    }
+    $set.finalAmount = Math.round(finalAmount * 100) / 100;
+  }
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id, technicianEmail: req.user.email, status: booking.status },
+    { $set },
+    { returnDocument: "after" },
+  );
+  if (!updated) {
+    throw new ApiError(
+      409,
+      "Booking status changed before this update could be applied. Refresh and try again.",
+    );
+  }
+
+  const messages = {
+    accepted: "Request accepted.",
+    rejected: "Request rejected.",
+    "in-progress": "Job marked as in progress.",
+    completed: "Job completed.",
+  };
+
+  res.json({
+    success: true,
+    message: messages[nextStatus] || "Booking updated.",
+    booking: updated,
+  });
+}
+
+/**
+ * GET /api/bookings?scope=customer|technician|admin&status=all|...
  * Every query is pinned to the caller's own email unless they are an admin —
  * scope alone never widens access, the role check does.
  */
 export async function listBookings(req, res) {
-  const { scope = "customer" } = req.query;
+  const { scope = "customer", status = "all" } = req.query;
   const { bookings } = collections();
 
-  let filter = {};
+  let baseFilter = {};
   if (scope === "technician") {
     if (req.user.role !== "technician" && req.user.role !== "admin") {
       throw new ApiError(403, "Only technicians can view incoming jobs.");
     }
-    filter = { technicianEmail: req.user.email };
+    baseFilter = { technicianEmail: req.user.email };
   } else if (scope === "admin") {
     if (req.user.role !== "admin") throw new ApiError(403, "Admins only.");
-    filter = {};
+    baseFilter = {};
   } else {
-    filter = { customerEmail: req.user.email };
+    baseFilter = { customerEmail: req.user.email };
+  }
+
+  const filter = { ...baseFilter };
+  if (status && status !== "all") {
+    filter.status = status;
   }
 
   const { page, limit, skip } = parsePagination(req.query);
 
-  const [items, total] = await Promise.all([
+  const [items, total, byStatus] = await Promise.all([
     bookings
       .find(filter)
       .sort({ createdAt: -1 })
@@ -168,11 +262,25 @@ export async function listBookings(req, res) {
       .limit(limit)
       .toArray(),
     bookings.countDocuments(filter),
+    bookings
+      .aggregate([
+        { $match: baseFilter },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ])
+      .toArray(),
   ]);
+
+  const counts = { all: 0 };
+  for (const s of BOOKING_STATUSES) counts[s] = 0;
+  for (const row of byStatus) {
+    if (row._id in counts) counts[row._id] += row.count;
+    counts.all += row.count;
+  }
 
   res.json({
     success: true,
     bookings: items,
+    counts,
     total,
     page,
     pages: Math.ceil(total / limit),

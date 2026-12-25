@@ -78,12 +78,19 @@ function DashboardInner() {
             <p className="meta">
               {(user?.role || "customer") === "customer"
                 ? "Request approved services and track every repair request in one place."
-                : "Browse approved services in the public catalog."}
+                : (user?.role || "customer") === "technician"
+                  ? "Manage your services, view overview stats, and handle incoming repair requests."
+                  : "Browse approved services in the public catalog."}
             </p>
             <div className="row-actions">
               {(user?.role || "customer") === "customer" && (
                 <Link href="/dashboard/bookings" className="btn-primary btn-sm">
                   My bookings
+                </Link>
+              )}
+              {(user?.role || "customer") === "technician" && (
+                <Link href="/dashboard/technician" className="btn-primary btn-sm">
+                  Technician dashboard
                 </Link>
               )}
               <Link href="/services" className="btn-ghost btn-sm">

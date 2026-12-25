@@ -7,7 +7,7 @@
  */
 export const ROLE_HOME = {
   customer: "/dashboard",
-  technician: "/technician",
+  technician: "/dashboard/technician",
   admin: "/admin",
 }
 

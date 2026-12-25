@@ -666,6 +666,206 @@ async function main() {
     }
   }
 
+  // ---- 7b. technician dashboard (stats, status filter, transitions) --------
+  console.log("\n7b. technician dashboard & booking transitions");
+  if (customer && technician && admin) {
+    const svcPayload = {
+      title: "Smoke Transition Service",
+      category: "AC",
+      description: "Temporary service for testing technician overview stats and booking transitions.",
+      image: "https://i.ibb.co/example/smoke-transition.jpg",
+      basePrice: 80,
+      estimatedDuration: "2 hours",
+      serviceMode: "Home Visit",
+      serviceArea: "Smoke Test Area",
+    };
+    const svcRes = await call("/api/services", { method: "POST", token: tTechnician, body: svcPayload });
+    const serviceId = svcRes.body?.service?._id;
+    check("fixture: transition service created", svcRes.status === 201 && !!serviceId, `got ${svcRes.status}`);
+
+    if (serviceId) {
+      await call(`/api/admin/services/${serviceId}`, {
+        method: "PATCH",
+        token: tAdmin,
+        body: { approvalStatus: "approved" },
+      });
+
+      // Stats endpoint RBAC + shape
+      const noTokStats = await call("/api/technician/stats");
+      check("GET /api/technician/stats without token -> 401", noTokStats.status === 401, `got ${noTokStats.status}`);
+      const custStats = await call("/api/technician/stats", { token: tCustomer });
+      check("GET /api/technician/stats as customer -> 403", custStats.status === 403, `got ${custStats.status}`);
+      const adminStatsRes = await call("/api/technician/stats", { token: tAdmin });
+      check("GET /api/technician/stats as admin -> 403", adminStatsRes.status === 403, `got ${adminStatsRes.status}`);
+      const techStats0 = await call("/api/technician/stats", { token: tTechnician });
+      check(
+        "GET /api/technician/stats as technician -> 200 + required stats",
+        techStats0.status === 200 &&
+          typeof techStats0.body?.stats?.services?.total === "number" &&
+          typeof techStats0.body?.stats?.services?.approved === "number" &&
+          typeof techStats0.body?.stats?.requests?.pending === "number",
+        `got ${techStats0.status} ${JSON.stringify(techStats0.body?.stats)}`,
+      );
+
+      const today = new Date().toISOString().slice(0, 10);
+      const bookPayload = {
+        serviceId,
+        phone: "+8801712345678",
+        address: "House 12, Road 3, Uttara, Dhaka",
+        preferredDate: today,
+        problemDescription: "The air conditioner blows warm air instead of cooling the bedroom.",
+      };
+      const patchStatus = (id, body, token) =>
+        call(`/api/bookings/${id}/status`, { method: "PATCH", token, body });
+
+      // Create booking #1 (requested -> accepted -> in-progress -> completed)
+      const b1Res = await call("/api/bookings", { method: "POST", token: tCustomer, body: bookPayload });
+      const b1Id = b1Res.body?.booking?._id;
+      check("fixture: booking #1 created (requested)", b1Res.status === 201 && !!b1Id, `got ${b1Res.status}`);
+
+      if (b1Id) {
+        // Pending request count increased by 1
+        const techStats1 = await call("/api/technician/stats", { token: tTechnician });
+        check(
+          "pending requests stat increments on new booking",
+          techStats1.body?.stats?.requests?.pending ===
+            (techStats0.body?.stats?.requests?.pending ?? 0) + 1,
+          `${techStats0.body?.stats?.requests?.pending} -> ${techStats1.body?.stats?.requests?.pending}`,
+        );
+
+        // Status filter query validation + counts
+        const badStatus = await call("/api/bookings?scope=technician&status=bogus", { token: tTechnician });
+        check("GET /api/bookings invalid status filter -> 400", badStatus.status === 400, `got ${badStatus.status}`);
+        const reqOnly = await call("/api/bookings?scope=technician&status=requested&limit=100", {
+          token: tTechnician,
+        });
+        check(
+          "GET /api/bookings?scope=technician&status=requested returns only requested + counts",
+          reqOnly.status === 200 &&
+            (reqOnly.body?.bookings || []).some((b) => b._id === b1Id) &&
+            (reqOnly.body?.bookings || []).every((b) => b.status === "requested") &&
+            typeof reqOnly.body?.counts?.all === "number",
+          `got ${reqOnly.status}`,
+        );
+
+        // Auth + role + ownership enforcement on PATCH /status
+        const noTok = await patchStatus(b1Id, { status: "accepted" });
+        check("PATCH status without token -> 401", noTok.status === 401, `got ${noTok.status}`);
+        const asCust = await patchStatus(b1Id, { status: "accepted" }, tCustomer);
+        check("PATCH status as customer -> 403", asCust.status === 403, `got ${asCust.status}`);
+        const asAdm = await patchStatus(b1Id, { status: "accepted" }, tAdmin);
+        check("PATCH status as admin -> 403 (owning technician only)", asAdm.status === 403, `got ${asAdm.status}`);
+
+        const otherTech = await users.findOne({ role: "technician", email: { $ne: technician.email } });
+        if (otherTech) {
+          const otherRes = await patchStatus(b1Id, { status: "accepted" }, mint(otherTech.email));
+          check("PATCH status as another technician -> 403", otherRes.status === 403, `got ${otherRes.status}`);
+        }
+
+        // Invalid status payload / malformed id / missing booking
+        const badId = await patchStatus("not-an-id", { status: "accepted" }, tTechnician);
+        check("PATCH status malformed id -> 400", badId.status === 400, `got ${badId.status}`);
+        const missing = await patchStatus("000000000000000000000000", { status: "accepted" }, tTechnician);
+        check("PATCH status missing booking -> 404", missing.status === 404, `got ${missing.status}`);
+        const badTarget = await patchStatus(b1Id, { status: "cancelled" }, tTechnician);
+        check("PATCH status to customer-only 'cancelled' -> 400", badTarget.status === 400, `got ${badTarget.status}`);
+
+        // Invalid transitions from requested
+        const skipToProg = await patchStatus(b1Id, { status: "in-progress" }, tTechnician);
+        check("requested -> in-progress blocked -> 409", skipToProg.status === 409, `got ${skipToProg.status}`);
+        const skipToComp = await patchStatus(b1Id, { status: "completed", finalAmount: 100 }, tTechnician);
+        check("requested -> completed blocked -> 409", skipToComp.status === 409, `got ${skipToComp.status}`);
+
+        // Valid: requested -> accepted
+        const accepted = await patchStatus(b1Id, { status: "accepted" }, tTechnician);
+        check(
+          "requested -> accepted -> 200",
+          accepted.status === 200 && accepted.body?.booking?.status === "accepted",
+          `got ${accepted.status}`,
+        );
+
+        // Invalid transitions from accepted
+        const accToRej = await patchStatus(b1Id, { status: "rejected" }, tTechnician);
+        check("accepted -> rejected blocked -> 409", accToRej.status === 409, `got ${accToRej.status}`);
+        const accToComp = await patchStatus(b1Id, { status: "completed", finalAmount: 100 }, tTechnician);
+        check("accepted -> completed blocked -> 409", accToComp.status === 409, `got ${accToComp.status}`);
+        const accToAcc = await patchStatus(b1Id, { status: "accepted" }, tTechnician);
+        check("accepted -> accepted blocked -> 409", accToAcc.status === 409, `got ${accToAcc.status}`);
+
+        // Valid: accepted -> in-progress
+        const inProg = await patchStatus(b1Id, { status: "in-progress" }, tTechnician);
+        check(
+          "accepted -> in-progress -> 200",
+          inProg.status === 200 && inProg.body?.booking?.status === "in-progress",
+          `got ${inProg.status}`,
+        );
+
+        // Invalid transitions from in-progress
+        const progToRej = await patchStatus(b1Id, { status: "rejected" }, tTechnician);
+        check("in-progress -> rejected blocked -> 409", progToRej.status === 409, `got ${progToRej.status}`);
+        const progToAcc = await patchStatus(b1Id, { status: "accepted" }, tTechnician);
+        check("in-progress -> accepted blocked -> 409", progToAcc.status === 409, `got ${progToAcc.status}`);
+
+        // Completing requires finalAmount > 0
+        const compMissing = await patchStatus(b1Id, { status: "completed" }, tTechnician);
+        check("completed without finalAmount -> 400", compMissing.status === 400, `got ${compMissing.status}`);
+        const compZero = await patchStatus(b1Id, { status: "completed", finalAmount: 0 }, tTechnician);
+        check("completed with finalAmount=0 -> 400", compZero.status === 400, `got ${compZero.status}`);
+        const compNeg = await patchStatus(b1Id, { status: "completed", finalAmount: -50 }, tTechnician);
+        check("completed with finalAmount<0 -> 400", compNeg.status === 400, `got ${compNeg.status}`);
+        const compNull = await patchStatus(b1Id, { status: "completed", finalAmount: null }, tTechnician);
+        check("completed with finalAmount=null -> 400", compNull.status === 400, `got ${compNull.status}`);
+        const compStr = await patchStatus(b1Id, { status: "completed", finalAmount: "free" }, tTechnician);
+        check("completed with non-numeric finalAmount -> 400", compStr.status === 400, `got ${compStr.status}`);
+
+        // Valid: in-progress -> completed with finalAmount > 0
+        const completed = await patchStatus(b1Id, { status: "completed", finalAmount: 95.5 }, tTechnician);
+        check(
+          "in-progress -> completed with finalAmount=95.5 -> 200",
+          completed.status === 200 &&
+            completed.body?.booking?.status === "completed" &&
+            completed.body?.booking?.finalAmount === 95.5,
+          `got ${completed.status} finalAmount=${completed.body?.booking?.finalAmount}`,
+        );
+
+        // Terminal: completed allows no actions
+        const afterComp = await patchStatus(b1Id, { status: "in-progress" }, tTechnician);
+        check("completed -> in-progress blocked -> 409", afterComp.status === 409, `got ${afterComp.status}`);
+        const afterCompRe = await patchStatus(b1Id, { status: "completed", finalAmount: 120 }, tTechnician);
+        check("completed -> completed blocked -> 409", afterCompRe.status === 409, `got ${afterCompRe.status}`);
+      }
+
+      // Booking #2: requested -> rejected (terminal)
+      const b2Res = await call("/api/bookings", { method: "POST", token: tCustomer, body: bookPayload });
+      const b2Id = b2Res.body?.booking?._id;
+      if (b2Id) {
+        const rejected = await patchStatus(b2Id, { status: "rejected" }, tTechnician);
+        check(
+          "requested -> rejected -> 200",
+          rejected.status === 200 && rejected.body?.booking?.status === "rejected",
+          `got ${rejected.status}`,
+        );
+        const afterRej = await patchStatus(b2Id, { status: "accepted" }, tTechnician);
+        check("rejected -> accepted blocked -> 409", afterRej.status === 409, `got ${afterRej.status}`);
+      }
+
+      // Booking #3: requested -> cancelled by customer -> technician cannot act (terminal)
+      const b3Res = await call("/api/bookings", { method: "POST", token: tCustomer, body: bookPayload });
+      const b3Id = b3Res.body?.booking?._id;
+      if (b3Id) {
+        await call(`/api/bookings/${b3Id}/cancel`, { method: "PATCH", token: tCustomer });
+        const afterCancel = await patchStatus(b3Id, { status: "accepted" }, tTechnician);
+        check("cancelled -> accepted blocked -> 409", afterCancel.status === 409, `got ${afterCancel.status}`);
+      }
+
+      // Cleanup temporary fixtures
+      await bookingsCol.deleteMany({ serviceId });
+      await servicesCol.deleteOne({ _id: new ObjectId(serviceId) });
+      const leftover = await bookingsCol.countDocuments({ serviceId });
+      check("transition test fixtures cleaned up", leftover === 0, `leftover=${leftover}`);
+    }
+  }
+
   // ---- 8. payments ---------------------------------------------------------
   console.log("\n8. payments");
   if (customer && technician && admin) {

@@ -16,6 +16,23 @@ export const BOOKING_STATUSES = [
   "rejected",
 ]
 
+/**
+ * Valid technician-driven transitions (mirrors server BOOKING_TRANSITIONS).
+ * Terminal states (completed, cancelled, rejected) allow no actions.
+ * The server ALWAYS enforces these rules regardless of what the UI renders.
+ */
+export const BOOKING_TRANSITIONS = {
+  requested: ["accepted", "rejected"],
+  accepted: ["in-progress"],
+  "in-progress": ["completed"],
+  completed: [],
+  cancelled: [],
+  rejected: [],
+}
+
+/** Terminal states where no further booking actions are permitted. */
+export const TERMINAL_BOOKING_STATUSES = ["rejected", "cancelled", "completed"]
+
 /** Human labels for the status badges. */
 export const BOOKING_STATUS_LABEL = {
   requested: "Requested",
@@ -24,6 +41,38 @@ export const BOOKING_STATUS_LABEL = {
   completed: "Completed",
   cancelled: "Cancelled",
   rejected: "Rejected",
+}
+
+/** True when a booking is in a terminal state (no actions allowed). */
+export function isTerminalBookingStatus(status) {
+  return TERMINAL_BOOKING_STATUSES.includes(status)
+}
+
+/** Returns the valid next statuses a technician can transition to. */
+export function allowedNextStatuses(status) {
+  return BOOKING_TRANSITIONS[status] || []
+}
+
+/**
+ * Validates the final amount entered when completing a job.
+ * Returns { ok: true, value } or { ok: false, message }.
+ */
+export function validateFinalAmount(raw) {
+  const trimmed = String(raw ?? "").trim()
+  if (!trimmed) {
+    return { ok: false, message: "Enter the final amount (must be greater than 0)." }
+  }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num)) {
+    return { ok: false, message: "Enter a valid numeric amount." }
+  }
+  if (num <= 0) {
+    return { ok: false, message: "Final amount must be greater than 0." }
+  }
+  if (num > 1000000) {
+    return { ok: false, message: "Final amount must be 1,000,000 or less." }
+  }
+  return { ok: true, value: Math.round(num * 100) / 100 }
 }
 
 /** Still in the pipeline — a customer may hold only ONE per service. */

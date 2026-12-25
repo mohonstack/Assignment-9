@@ -209,11 +209,101 @@ export const BOOKING_STATUSES = [
 ];
 
 /**
+ * Valid technician-driven status transitions (single source of truth).
+ * Terminal states (`completed`, `cancelled`, `rejected`) allow no actions.
+ */
+export const BOOKING_TRANSITIONS = {
+  requested: ["accepted", "rejected"],
+  accepted: ["in-progress"],
+  "in-progress": ["completed"],
+  completed: [],
+  cancelled: [],
+  rejected: [],
+};
+
+/**
  * "Active" = still in the pipeline. A customer may hold only ONE active
  * request per service; once a request is completed/cancelled/rejected a new
  * request for the same service is allowed again.
  */
 export const ACTIVE_BOOKING_STATUSES = ["requested", "accepted", "in-progress"];
+
+/**
+ * Query strings for GET /api/bookings — supports optional status filtering
+ * alongside the standard scope/pagination parameters.
+ */
+export const bookingListQuerySchema = listQuerySchema.extend({
+  status: z
+    .enum(["all", ...BOOKING_STATUSES], {
+      message: "Invalid status filter",
+    })
+    .optional(),
+});
+
+/**
+ * PATCH /api/bookings/:id/status — technician advances or rejects a booking.
+ * Only technician target statuses are accepted. When moving to `completed`,
+ * `finalAmount` is required and must be a finite number greater than 0.
+ */
+export const bookingStatusUpdateSchema = z
+  .object({
+    status: z.enum(["accepted", "rejected", "in-progress", "completed"], {
+      message: "Status must be accepted, rejected, in-progress, or completed.",
+    }),
+    finalAmount: z
+      .union([z.number(), z.string(), z.null()])
+      .optional()
+      .superRefine((val, ctx) => {
+        if (val === undefined || val === null) return;
+        if (typeof val === "string" && val.trim() === "") {
+          ctx.addIssue({
+            code: "custom",
+            message: "Enter a valid final amount.",
+          });
+          return;
+        }
+        const num = Number(val);
+        if (!Number.isFinite(num)) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Enter a valid final amount.",
+          });
+          return;
+        }
+        if (num <= 0) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Final amount must be greater than 0.",
+          });
+          return;
+        }
+        if (num > 1000000) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Final amount must be 1000000 or less.",
+          });
+        }
+      })
+      .transform((val) => {
+        if (val === undefined || val === null) return undefined;
+        return Math.round(Number(val) * 100) / 100;
+      }),
+  })
+  .superRefine((data, ctx) => {
+    if (data.status === "completed") {
+      if (
+        data.finalAmount === undefined ||
+        !Number.isFinite(data.finalAmount) ||
+        data.finalAmount <= 0
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["finalAmount"],
+          message: "Final amount greater than 0 is required when completing a job.",
+        });
+      }
+    }
+  });
 
 /** ISO date ("YYYY-MM-DD") or full ISO timestamp (optional zone). */
 const PREFERRED_DATE_RE =

@@ -104,6 +104,8 @@ app.get("/api", (req, res) => {
       "GET /api/bookings",
       "POST /api/bookings (customer)",
       "PATCH /api/bookings/:id/cancel (customer)",
+      "PATCH /api/bookings/:id/status (technician)",
+      "GET /api/technician/stats (technician)",
       "GET /api/payments",
       "GET /api/admin/stats",
       "GET /api/profile",

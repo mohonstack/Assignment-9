@@ -1,12 +1,17 @@
 import { Router } from "express";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { validate, validateQuery } from "../middleware/validate.js";
-import { bookingCreateSchema, listQuerySchema } from "../validators/schemas.js";
+import {
+  bookingCreateSchema,
+  bookingListQuerySchema,
+  bookingStatusUpdateSchema,
+} from "../validators/schemas.js";
 import {
   listBookings,
   createBooking,
   getBooking,
   cancelBooking,
+  updateBookingStatus,
 } from "../controllers/bookings.controller.js";
 
 const router = Router();
@@ -23,7 +28,14 @@ router.post(
   createBooking,
 );
 router.patch("/:id/cancel", requireAuth, requireRole("customer"), cancelBooking);
-router.get("/", requireAuth, validateQuery(listQuerySchema), listBookings);
+router.patch(
+  "/:id/status",
+  requireAuth,
+  requireRole("technician"),
+  validate(bookingStatusUpdateSchema),
+  updateBookingStatus,
+);
+router.get("/", requireAuth, validateQuery(bookingListQuerySchema), listBookings);
 router.get("/:id", requireAuth, getBooking);
 
 export default router;
