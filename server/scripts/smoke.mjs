@@ -1092,12 +1092,117 @@ async function main() {
       "GET /api/admin/users as admin -> 200 + no auth internals",
       list.status === 200 &&
         Array.isArray(list.body?.users) &&
+        typeof list.body?.counts?.all === "number" &&
+        typeof list.body?.counts?.technician === "number" &&
         list.body.users.every((u) => !("password" in u) && !("account" in u)),
       `got ${list.status}`,
     );
 
+    const listTech = await call("/api/admin/users?role=technician&limit=100", { token: tAdmin });
+    check(
+      "GET /api/admin/users?role=technician filters properly",
+      listTech.status === 200 &&
+        (listTech.body?.users || []).every((u) => u.role === "technician"),
+      `got ${listTech.status}`,
+    );
+
+    const badRoleFilter = await call("/api/admin/users?role=wizard", { token: tAdmin });
+    check("GET /api/admin/users invalid role filter -> 400", badRoleFilter.status === 400, `got ${badRoleFilter.status}`);
+
     const listBlocked = await call("/api/admin/users", { token: tCustomer });
     check("GET /api/admin/users as customer -> 403", listBlocked.status === 403, `got ${listBlocked.status}`);
+
+    const listTechBlocked = await call("/api/admin/users", { token: tTechnician });
+    check("GET /api/admin/users as technician -> 403", listTechBlocked.status === 403, `got ${listTechBlocked.status}`);
+
+    // Admin role-update guards
+    const adminSelfRole = await call(`/api/admin/users/${admin._id}/role`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { role: "customer" },
+    });
+    check(
+      "admin cannot change own role -> 403",
+      adminSelfRole.status === 403,
+      `got ${adminSelfRole.status} ${adminSelfRole.body?.message || ""}`,
+    );
+    const adminUnchanged = await users.findOne({ _id: admin._id });
+    check("admin role unchanged in DB after self-change attempt", adminUnchanged?.role === "admin");
+
+    const noTokRole = await call(`/api/admin/users/${customer._id}/role`, {
+      method: "PATCH",
+      body: { role: "technician" },
+    });
+    check("PATCH user role without token -> 401", noTokRole.status === 401, `got ${noTokRole.status}`);
+
+    const custRolePatch = await call(`/api/admin/users/${customer._id}/role`, {
+      method: "PATCH",
+      token: tCustomer,
+      body: { role: "admin" },
+    });
+    check("PATCH user role as customer -> 403", custRolePatch.status === 403, `got ${custRolePatch.status}`);
+
+    const techRolePatch = await call(`/api/admin/users/${customer._id}/role`, {
+      method: "PATCH",
+      token: tTechnician,
+      body: { role: "admin" },
+    });
+    check("PATCH user role as technician -> 403", techRolePatch.status === 403, `got ${techRolePatch.status}`);
+
+    const badRoleValue = await call(`/api/admin/users/${customer._id}/role`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { role: "superuser" },
+    });
+    check("PATCH invalid role value -> 400", badRoleValue.status === 400, `got ${badRoleValue.status}`);
+
+    const badUserId = await call("/api/admin/users/not-an-id/role", {
+      method: "PATCH",
+      token: tAdmin,
+      body: { role: "technician" },
+    });
+    check("PATCH role malformed user id -> 400", badUserId.status === 400, `got ${badUserId.status}`);
+
+    const missingUser = await call("/api/admin/users/000000000000000000000000/role", {
+      method: "PATCH",
+      token: tAdmin,
+      body: { role: "technician" },
+    });
+    check("PATCH role missing user -> 404", missingUser.status === 404, `got ${missingUser.status}`);
+
+    // Update a temporary user's role, verify, and clean up (zero residue)
+    const tempEmail = `smoke-role-${Date.now()}@fixmate.test`;
+    const tempInsert = await users.insertOne({
+      name: "Smoke Role User",
+      email: tempEmail,
+      role: "customer",
+      createdAt: new Date(),
+    });
+    const promoted = await call(`/api/admin/users/${tempInsert.insertedId}/role`, {
+      method: "PATCH",
+      token: tAdmin,
+      body: { role: "technician" },
+    });
+    check(
+      "admin updates another user's role -> 200 technician",
+      promoted.status === 200 && promoted.body?.user?.role === "technician",
+      `got ${promoted.status} role=${promoted.body?.user?.role}`,
+    );
+    const tempInDb = await users.findOne({ _id: tempInsert.insertedId });
+    check("updated role persisted in DB", tempInDb?.role === "technician");
+    await users.deleteOne({ _id: tempInsert.insertedId });
+
+    // Admin bookings status filter + counts
+    const adminBookingsFiltered = await call("/api/bookings?scope=admin&status=completed&limit=100", {
+      token: tAdmin,
+    });
+    check(
+      "GET /api/bookings?scope=admin&status=completed returns only completed + counts",
+      adminBookingsFiltered.status === 200 &&
+        (adminBookingsFiltered.body?.bookings || []).every((b) => b.status === "completed") &&
+        typeof adminBookingsFiltered.body?.counts?.all === "number",
+      `got ${adminBookingsFiltered.status}`,
+    );
   }
 
   // ---- 10. services (writes, ownership, moderation) ------------------------

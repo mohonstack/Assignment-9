@@ -317,6 +317,28 @@ export const paymentCheckoutSchema = z.object({
     .regex(/^[a-f\d]{24}$/i, "Invalid booking id."),
 });
 
+/* ====================================================================== *
+ * Admin — user role management
+ * ====================================================================== */
+
+export const KNOWN_ROLES = ["customer", "technician", "admin"];
+
+/** Query strings for GET /api/admin/users — optional role filter + search. */
+export const userListQuerySchema = listQuerySchema.extend({
+  role: z
+    .enum(["all", ...KNOWN_ROLES], {
+      message: "Invalid role filter",
+    })
+    .optional(),
+});
+
+/** PATCH /api/admin/users/:id/role — the ONLY way a user's role is updated. */
+export const userRoleUpdateSchema = z.object({
+  role: z.enum(KNOWN_ROLES, {
+    message: "Role must be customer, technician, or admin.",
+  }),
+});
+
 /** ISO date ("YYYY-MM-DD") or full ISO timestamp (optional zone). */
 const PREFERRED_DATE_RE =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;

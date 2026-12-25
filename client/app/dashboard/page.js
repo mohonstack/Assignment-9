@@ -80,7 +80,7 @@ function DashboardInner() {
                 ? "Request approved services and track every repair request in one place."
                 : (user?.role || "customer") === "technician"
                   ? "Manage your services, view overview stats, and handle incoming repair requests."
-                  : "Browse approved services in the public catalog."}
+                  : "Manage users, moderate services, oversee bookings, and review platform revenue."}
             </p>
             <div className="row-actions">
               {(user?.role || "customer") === "customer" && (
@@ -91,6 +91,11 @@ function DashboardInner() {
               {(user?.role || "customer") === "technician" && (
                 <Link href="/dashboard/technician" className="btn-primary btn-sm">
                   Technician dashboard
+                </Link>
+              )}
+              {(user?.role || "customer") === "admin" && (
+                <Link href="/dashboard/admin" className="btn-primary btn-sm">
+                  Admin dashboard
                 </Link>
               )}
               <Link href="/services" className="btn-ghost btn-sm">

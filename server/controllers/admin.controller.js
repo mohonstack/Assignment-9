@@ -90,38 +90,124 @@ export async function adminStats(req, res) {
 
 /** GET /api/admin/users — every account with its role (sensitive fields excluded). */
 export async function listUsers(req, res) {
+  const { role = "all", q } = req.query;
   const { users } = collections();
-  const { page, limit, skip } = parsePagination(req.query);
 
-  const [items, total] = await Promise.all([
+  const filter = {};
+  if (role && role !== "all") {
+    if (role === "customer") {
+      filter.$or = [
+        { role: "customer" },
+        { role: { $exists: false } },
+        { role: null },
+        { role: { $nin: ["customer", "technician", "admin"] } },
+      ];
+    } else {
+      filter.role = role;
+    }
+  }
+  if (q && q.trim()) {
+    const rx = new RegExp(escapeRegex(q.trim()), "i");
+    const searchClause = [{ name: rx }, { email: rx }, { area: rx }];
+    if (filter.$or) {
+      filter.$and = [{ $or: filter.$or }, { $or: searchClause }];
+      delete filter.$or;
+    } else {
+      filter.$or = searchClause;
+    }
+  }
+
+  const { page, limit, skip } = parsePagination(req.query, 20);
+
+  const [rawItems, total, byRole] = await Promise.all([
     users
-      .find(
-        {},
-        {
-          projection: {
-            email: 1,
-            name: 1,
-            image: 1,
-            role: 1,
-            phone: 1,
-            area: 1,
-            createdAt: 1,
-          },
+      .find(filter, {
+        projection: {
+          email: 1,
+          name: 1,
+          image: 1,
+          role: 1,
+          phone: 1,
+          area: 1,
+          createdAt: 1,
         },
-      )
+      })
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .toArray(),
-    users.countDocuments({}),
+    users.countDocuments(filter),
+    users
+      .aggregate([{ $group: { _id: "$role", count: { $sum: 1 } } }])
+      .toArray(),
   ]);
+
+  const knownRoles = ["customer", "technician", "admin"];
+  const items = rawItems.map((u) => ({
+    ...u,
+    role: knownRoles.includes(u.role) ? u.role : "customer",
+  }));
+
+  const counts = { all: 0, customer: 0, technician: 0, admin: 0 };
+  for (const row of byRole) {
+    const key = knownRoles.includes(row._id) ? row._id : "customer";
+    counts[key] += row.count;
+    counts.all += row.count;
+  }
 
   res.json({
     success: true,
     users: items,
+    counts,
     total,
     page,
     pages: Math.ceil(total / limit),
+  });
+}
+
+/**
+ * PATCH /api/admin/users/:id/role — updates a user's role.
+ *
+ * Security rules (enforced server-side):
+ *   - route-level `requireAuth` + `requireRole("admin")` (role re-read from DB)
+ *   - an admin CANNOT change their own role (403)
+ *   - role is validated by Zod to one of customer | technician | admin
+ *   - response never exposes auth internals
+ */
+export async function updateUserRole(req, res) {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) throw new ApiError(400, "Invalid user id.");
+
+  const { role } = req.body;
+  const { users } = collections();
+  const _id = new ObjectId(id);
+
+  const target = await users.findOne(
+    { _id },
+    {
+      projection: {
+        email: 1,
+        name: 1,
+        image: 1,
+        role: 1,
+        phone: 1,
+        area: 1,
+        createdAt: 1,
+      },
+    },
+  );
+  if (!target) throw new ApiError(404, "User not found.");
+
+  if (target.email === req.user.email) {
+    throw new ApiError(403, "You cannot change your own role.");
+  }
+
+  await users.updateOne({ _id }, { $set: { role } });
+
+  res.json({
+    success: true,
+    message: `Updated ${target.name || target.email}'s role to ${role}.`,
+    user: { ...target, role },
   });
 }
 

@@ -8,7 +8,7 @@
 export const ROLE_HOME = {
   customer: "/dashboard/customer",
   technician: "/dashboard/technician",
-  admin: "/admin",
+  admin: "/dashboard/admin",
 }
 
 /** Where a signed-in user with the given role belongs. */

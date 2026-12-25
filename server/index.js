@@ -110,6 +110,8 @@ app.get("/api", (req, res) => {
       "GET /api/payments",
       "POST /api/payments/checkout (customer)",
       "GET /api/admin/stats",
+      "GET /api/admin/users (admin)",
+      "PATCH /api/admin/users/:id/role (admin)",
       "GET /api/profile",
     ],
   });
