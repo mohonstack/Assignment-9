@@ -146,6 +146,54 @@ async function main() {
   })
   check("duplicate email rejected", dup.status >= 400, `got ${dup.status}`)
 
+  // ---- 1b. input validation (client rules enforced server-side) -----------
+  // The forms validate first for UX, but app/api/auth/[...all]/route.js
+  // re-validates everything — the client is never trusted.
+  console.log("\n1b. server-side input validation")
+
+  const weakPw = await next("/api/auth/sign-up/email", {
+    body: { name: "Weak Password", email: `weak-${RUN}@fixmate.test`, password: "abcde", role: "customer" },
+  })
+  check("short password -> 400", weakPw.status === 400, `got ${weakPw.status}`)
+  check(
+    "short password -> message in BetterAuth error shape",
+    typeof weakPw.body?.message === "string" && weakPw.body.message.length > 0,
+    JSON.stringify(weakPw.body),
+  )
+
+  const noUpper = await next("/api/auth/sign-up/email", {
+    body: { name: "No Uppercase", email: `noupper-${RUN}@fixmate.test`, password: "abcdefg1", role: "customer" },
+  })
+  check("password without uppercase -> 400", noUpper.status === 400, `got ${noUpper.status}`)
+
+  const noLower = await next("/api/auth/sign-up/email", {
+    body: { name: "No Lowercase", email: `nolower-${RUN}@fixmate.test`, password: "ABCDEFGH1", role: "customer" },
+  })
+  check("password without lowercase -> 400", noLower.status === 400, `got ${noLower.status}`)
+
+  const badEmail = await next("/api/auth/sign-up/email", {
+    body: { name: "Bad Email", email: "not-an-email", password: "Abcdef1", role: "customer" },
+  })
+  check("invalid email -> 400", badEmail.status === 400, `got ${badEmail.status}`)
+
+  const shortName = await next("/api/auth/sign-up/email", {
+    body: { name: "A", email: `shortname-${RUN}@fixmate.test`, password: "Abcdef1", role: "customer" },
+  })
+  check("one-character name -> 400", shortName.status === 400, `got ${shortName.status}`)
+
+  const weakUser = await users.findOne({ email: `weak-${RUN}@fixmate.test` })
+  check("rejected sign-ups create no user", weakUser === null, `found ${weakUser?.email}`)
+
+  const emptySignin = await next("/api/auth/sign-in/email", {
+    body: { email: CUSTOMER.email, password: "" },
+  })
+  check("empty password sign-in -> 400", emptySignin.status === 400, `got ${emptySignin.status}`)
+
+  const badEmailSignin = await next("/api/auth/sign-in/email", {
+    body: { email: "not-an-email", password: "Whatever123" },
+  })
+  check("invalid email sign-in -> 400", badEmailSignin.status === 400, `got ${badEmailSignin.status}`)
+
   // ---- 2. sign-in ----------------------------------------------------------
   console.log("\n2. sign-in")
 

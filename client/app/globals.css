@@ -223,6 +223,44 @@ a {
   background: #fff;
 }
 
+.input-invalid {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.field-error {
+  display: block;
+  color: #b91c1c;
+  font-size: 0.8125rem;
+  margin-top: 5px;
+}
+
+/* ---- password policy checklist (sign-up) ---- */
+.pw-rules {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pw-rules li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8125rem;
+  color: #64748b;
+}
+
+.pw-rules li span {
+  font-weight: 700;
+}
+
+.pw-rules li.pw-rule-ok {
+  color: #16a34a;
+}
+
 .role-pills {
   display: flex;
   flex-direction: column;
@@ -290,4 +328,120 @@ a {
   height: 42px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.12);
+}
+
+/* ---- toasts ---- */
+.toast-stack {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-left-width: 4px;
+  border-radius: 12px;
+  padding: 12px 12px 12px 14px;
+  box-shadow: 0 16px 40px rgba(2, 6, 23, 0.22);
+  font-size: 0.9rem;
+  color: #0f172a;
+  animation: toast-in 0.22s ease-out;
+}
+
+.toast-success {
+  border-left-color: #16a34a;
+}
+
+.toast-error {
+  border-left-color: #dc2626;
+}
+
+.toast-badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.toast-success .toast-badge {
+  background: #16a34a;
+}
+
+.toast-error .toast-badge {
+  background: #dc2626;
+}
+
+.toast-message {
+  flex: 1;
+  line-height: 1.4;
+}
+
+.toast-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.toast-close:hover {
+  color: #0f172a;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+/* ---- responsive auth shell ---- */
+@media (max-width: 480px) {
+  .auth-shell {
+    padding: 16px 12px;
+    align-items: start;
+    padding-top: 40px;
+  }
+
+  .auth-card {
+    padding: 24px 18px;
+    border-radius: 14px;
+  }
+
+  .toast-stack {
+    top: 12px;
+    left: 16px;
+    right: 16px;
+    width: auto;
+  }
 }

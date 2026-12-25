@@ -1,4 +1,5 @@
 import "./globals.css";
+import { ToastProvider } from "@/components/toast";
 
 export const metadata = {
   title: "FixMate — trusted repairs, at your door",
@@ -9,7 +10,9 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <ToastProvider>{children}</ToastProvider>
+      </body>
     </html>
   );
 }

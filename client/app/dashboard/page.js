@@ -1,9 +1,9 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { useRouter } from "next/navigation"
 
 import { AuthGuard } from "@/components/auth-guard"
+import { SignOutButton } from "@/components/sign-out-button"
 import { authClient } from "@/lib/auth-client"
 import { API_URL } from "@/lib/api"
 
@@ -15,7 +15,6 @@ import { API_URL } from "@/lib/api"
  *     MongoDB, so what it returns is authoritative, never client-claimed.
  */
 function DashboardInner() {
-  const router = useRouter()
   const { data: session } = authClient.useSession()
   const user = session?.user
 
@@ -50,12 +49,6 @@ function DashboardInner() {
     }
   }, [user])
 
-  async function handleSignOut() {
-    await authClient.signOut()
-    router.replace("/")
-    router.refresh()
-  }
-
   return (
     <main className="section">
       <div className="container-page">
@@ -76,9 +69,7 @@ function DashboardInner() {
               This session comes from an httpOnly cookie — reload the page and
               you stay signed in.
             </p>
-            <button className="btn-primary" onClick={handleSignOut}>
-              Sign out
-            </button>
+            <SignOutButton />
           </section>
 
           <section className="card">

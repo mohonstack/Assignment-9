@@ -42,7 +42,10 @@ const trustedOrigins = (process.env.BETTER_AUTH_TRUSTED_ORIGINS ?? "")
 export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
-    minPasswordLength: 8,
+    // Assignment policy: minimum 6 characters — the route gate in
+    // app/api/auth/[...all]/route.js additionally requires one uppercase and
+    // one lowercase letter before any sign-up reaches BetterAuth.
+    minPasswordLength: 6,
   },
   user: {
     additionalFields: {

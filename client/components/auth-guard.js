@@ -4,6 +4,7 @@ import { useEffect } from "react"
 import { useRouter, usePathname } from "next/navigation"
 
 import { authClient } from "@/lib/auth-client"
+import { roleHome } from "@/lib/role-home"
 
 /**
  * Client-side session gate for dashboard pages.
@@ -12,7 +13,9 @@ import { authClient } from "@/lib/auth-client"
  *   reload keeps you signed in instead of bouncing to /sign-in (the session
  *   cookie persists — BetterAuth re-reads it on every load)
  * - unauthenticated  -> /sign-in?redirectTo=<current path>
- * - wrong role       -> /dashboard (UX only)
+ *   (the intended destination is preserved through sign-in/sign-up and
+ *   restored after login)
+ * - wrong role       -> the user's own dashboard (UX only)
  *
  * IMPORTANT: this is convenience, not security. The Express API re-validates
  * every request against MongoDB (JWT + requireRole) — never trust the role
@@ -32,7 +35,7 @@ export function AuthGuard({ children, roles }) {
     if (!session?.user) {
       router.replace(`/sign-in?redirectTo=${encodeURIComponent(pathname)}`)
     } else if (roleList && !JSON.parse(roleList).includes(session.user.role || "customer")) {
-      router.replace("/dashboard")
+      router.replace(roleHome(session.user.role))
     }
   }, [isPending, session, pathname, roleList, router])
 
