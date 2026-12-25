@@ -5,6 +5,7 @@ import { notFound } from "next/navigation"
 import { API_URL } from "@/lib/api"
 import { formatPrice, formatDate, initials } from "@/lib/format"
 import { ServiceCard } from "@/components/service-card"
+import { BookingRequest } from "@/components/booking-request"
 
 /**
  * Public service details page.
@@ -95,7 +96,9 @@ export default async function ServiceDetailPage({ params }) {
             </article>
           </div>
 
-          <aside className="detail-side" aria-label="Service and technician details">
+          <aside className="detail-side" aria-label="Request, service and technician details">
+            <BookingRequest service={service} />
+
             <section className="detail-card">
               <h2 className="detail-heading">Service details</h2>
               <dl className="facts">

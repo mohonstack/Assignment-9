@@ -6,14 +6,15 @@
  *
  * Covers: system routes, public catalog + query validation, JWT auth
  * (incl. deleted-account and legacy-role normalisation), profile read/edit,
- * booking scope/ownership, payment scoping, admin guards, CORS.
+ * booking read scope/ownership, booking create + duplicate guard + cancel,
+ * payment scoping, admin guards, service CRUD/moderation, upload proxy, CORS.
  * Asserts zero data residue (collection counts identical before/after).
  */
 import "dotenv/config";
 import http from "node:http";
 import dns from "node:dns";
 import jwt from "jsonwebtoken";
-import { MongoClient } from "mongodb";
+import { MongoClient, ObjectId } from "mongodb";
 
 // Tests must not depend on the machine's local resolver: if the OS DNS proxy
 // on 127.0.0.1 is down (VPN/proxy tool closed), Node's c-ares falls back to
@@ -340,8 +341,333 @@ async function main() {
     }
   }
 
-  // ---- 7. payments ---------------------------------------------------------
-  console.log("\n7. payments");
+  // ---- 7. bookings (create, duplicate guard, cancel) ----------------------
+  console.log("\n7. bookings (create + cancel)");
+  if (customer && technician && admin) {
+    const svcPayload = {
+      title: "Smoke Booking Service",
+      category: "Laptop & PC",
+      description: "A temporary listing created for the booking smoke tests and removed afterwards.",
+      image: "https://i.ibb.co/example/smoke-booking.jpg",
+      basePrice: 35,
+      estimatedDuration: "1 hour",
+      serviceMode: "Shop Drop-off",
+      serviceArea: "Smoke Test Area",
+    };
+    const svcRes = await call("/api/services", { method: "POST", token: tTechnician, body: svcPayload });
+    const serviceId = svcRes.body?.service?._id;
+    check("fixture: temporary service created", svcRes.status === 201 && !!serviceId, `got ${svcRes.status}`);
+
+    if (serviceId) {
+      const today = new Date().toISOString().slice(0, 10);
+      const validBooking = {
+        serviceId,
+        phone: "+8801712345678",
+        address: "House 10, Road 5, Dhanmondi, Dhaka",
+        preferredDate: today,
+        problemDescription: "The keyboard stopped working after a small water spill on the desk.",
+      };
+      const post = (body, token) => call("/api/bookings", { method: "POST", token, body });
+      const cancel = (id, token) => call(`/api/bookings/${id}/cancel`, { method: "PATCH", token });
+
+      // --- auth + role gates: customers only --------------------------------
+      const noTok = await post(validBooking);
+      check("POST /api/bookings without token -> 401", noTok.status === 401, `got ${noTok.status}`);
+      const asTech = await post(validBooking, tTechnician);
+      check("POST /api/bookings as technician -> 403", asTech.status === 403, `got ${asTech.status}`);
+      const asAdmin = await post(validBooking, tAdmin);
+      check("POST /api/bookings as admin -> 403", asAdmin.status === 403, `got ${asAdmin.status}`);
+
+      // --- Zod validation ----------------------------------------------------
+      const empty = await post({}, tCustomer);
+      check("booking with missing fields -> 400", empty.status === 400, `got ${empty.status}`);
+
+      const badProblem = await post(
+        { ...validBooking, problemDescription: "The touch is broken" }, // 19 chars
+        tCustomer,
+      );
+      check(
+        "problemDescription shorter than 20 chars -> 400 with clear message",
+        badProblem.status === 400 && /at least 20/i.test(badProblem.body?.message || ""),
+        `got ${badProblem.status} ${badProblem.body?.message}`,
+      );
+
+      const badPhone = await post({ ...validBooking, phone: "call-me" }, tCustomer);
+      check("booking with invalid phone -> 400", badPhone.status === 400, `got ${badPhone.status}`);
+
+      const badAddress = await post({ ...validBooking, address: "Dha" }, tCustomer);
+      check("booking with too-short address -> 400", badAddress.status === 400, `got ${badAddress.status}`);
+
+      const pastDate = await post({ ...validBooking, preferredDate: "2020-01-01" }, tCustomer);
+      check("booking with past preferred date -> 400", pastDate.status === 400, `got ${pastDate.status}`);
+
+      const badDate = await post({ ...validBooking, preferredDate: "next week" }, tCustomer);
+      check("booking with malformed preferred date -> 400", badDate.status === 400, `got ${badDate.status}`);
+
+      const impossibleDate = await post({ ...validBooking, preferredDate: "2026-02-31" }, tCustomer);
+      check("booking with impossible calendar date -> 400", impossibleDate.status === 400, `got ${impossibleDate.status}`);
+
+      const badServiceId = await post({ ...validBooking, serviceId: "not-an-id" }, tCustomer);
+      check("booking with malformed serviceId -> 400", badServiceId.status === 400, `got ${badServiceId.status}`);
+
+      const missingService = await post(
+        { ...validBooking, serviceId: "000000000000000000000000" },
+        tCustomer,
+      );
+      check("booking a non-existent service -> 404", missingService.status === 404, `got ${missingService.status}`);
+
+      // --- service must be approved AND available ---------------------------
+      const pendingBook = await post(validBooking, tCustomer);
+      check("booking a pending (unapproved) service -> 400", pendingBook.status === 400, `got ${pendingBook.status}`);
+
+      const approve = await call(`/api/admin/services/${serviceId}`, {
+        method: "PATCH",
+        token: tAdmin,
+        body: { approvalStatus: "approved" },
+      });
+      check("fixture: service approved", approve.status === 200, `got ${approve.status}`);
+
+      const hide = await call(`/api/services/${serviceId}/availability`, {
+        method: "PATCH",
+        token: tTechnician,
+      });
+      const unavailableBook = await post(validBooking, tCustomer);
+      check(
+        "booking an approved but unavailable service -> 400",
+        hide.status === 200 && unavailableBook.status === 400,
+        `got ${unavailableBook.status}`,
+      );
+      await call(`/api/services/${serviceId}/availability`, { method: "PATCH", token: tTechnician });
+
+      // --- create: server-side fields, snapshot copies, spoofed body ignored --
+      const created = await post(
+        {
+          ...validBooking,
+          problemDescription: `  ${validBooking.problemDescription}  `,
+          customerName: "Spoofed Customer",
+          customerEmail: admin.email,
+          customerPhone: "000-000",
+          technicianName: "Spoofed Tech",
+          technicianEmail: "spoof@evil.test",
+          serviceTitle: "Spoofed title",
+          serviceImage: "https://evil.test/x.png",
+          category: "AC",
+          basePrice: 0,
+          status: "completed",
+          paymentStatus: "paid",
+          finalAmount: 1,
+        },
+        tCustomer,
+      );
+      const booking = created.body?.booking;
+      const bookingId = booking?._id;
+      check(
+        "POST /api/bookings as customer -> 201 + booking",
+        created.status === 201 && !!bookingId,
+        `got ${created.status} ${created.body?.message || ""}`,
+      );
+
+      if (booking) {
+        check(
+          "defaults: status requested, paymentStatus unpaid, finalAmount null",
+          booking.status === "requested" && booking.paymentStatus === "unpaid" && booking.finalAmount === null,
+          `status=${booking.status} payment=${booking.paymentStatus} final=${booking.finalAmount}`,
+        );
+        check(
+          "service + technician details copied from the service document",
+          booking.serviceId === serviceId &&
+            booking.serviceTitle === svcPayload.title &&
+            booking.serviceImage === svcPayload.image &&
+            booking.category === svcPayload.category &&
+            booking.basePrice === svcPayload.basePrice &&
+            booking.technicianEmail === technician.email &&
+            booking.technicianName === (technician.name || technician.email),
+          JSON.stringify({
+            serviceTitle: booking.serviceTitle,
+            technicianEmail: booking.technicianEmail,
+            basePrice: booking.basePrice,
+          }),
+        );
+        check(
+          "customer identity comes from DB, not the body",
+          booking.customerEmail === customer.email && booking.customerName === (customer.name || ""),
+          `got ${booking.customerEmail} / ${booking.customerName}`,
+        );
+        check(
+          "request fields stored (trimmed phone/address/date/description)",
+          booking.customerPhone === validBooking.phone &&
+            booking.address === validBooking.address &&
+            booking.problemDescription === validBooking.problemDescription &&
+            new Date(booking.preferredDate).toISOString().slice(0, 10) === today,
+          `phone=${booking.customerPhone} date=${booking.preferredDate}`,
+        );
+        check(
+          "created document carries the exact assignment schema",
+          JSON.stringify(Object.keys(booking).sort()) ===
+            JSON.stringify(
+              [
+                "_id", "serviceId", "serviceTitle", "serviceImage", "category", "basePrice",
+                "technicianName", "technicianEmail", "customerName", "customerEmail",
+                "customerPhone", "address", "preferredDate", "problemDescription",
+                "status", "finalAmount", "paymentStatus", "createdAt", "updatedAt",
+              ].sort(),
+            ),
+          `keys=${Object.keys(booking).sort().join(",")}`,
+        );
+
+        const inDb = await bookingsCol.findOne({ _id: new ObjectId(bookingId) });
+        check(
+          "booking persisted in MongoDB with defaults",
+          !!inDb && inDb.status === "requested" && inDb.paymentStatus === "unpaid" && inDb.serviceTitle === svcPayload.title,
+          JSON.stringify(inDb && { status: inDb.status, payment: inDb.paymentStatus }),
+        );
+
+        // --- duplicate active request blocked (per customer + service) ------
+        const dup = await post(validBooking, tCustomer);
+        check(
+          "duplicate active request for same service -> 409",
+          dup.status === 409 && /active request/i.test(dup.body?.message || ""),
+          `got ${dup.status} ${dup.body?.message}`,
+        );
+
+        const otherCustomer = await users.findOne({
+          email: { $ne: customer.email },
+          role: { $nin: ["technician", "admin"] },
+        });
+        if (otherCustomer) {
+          const tOther = mint(otherCustomer.email);
+          const otherCreated = await post(validBooking, tOther);
+          check(
+            "another customer may request the same service -> 201",
+            otherCreated.status === 201 && otherCreated.body?.booking?.customerEmail === otherCustomer.email,
+            `got ${otherCreated.status}`,
+          );
+          const otherGet = await call(`/api/bookings/${bookingId}`, { token: tOther });
+          check("another customer cannot view this booking -> 403", otherGet.status === 403, `got ${otherGet.status}`);
+          const otherCancel = await cancel(bookingId, tOther);
+          check("another customer cannot cancel this booking -> 403", otherCancel.status === 403, `got ${otherCancel.status}`);
+          const otherList = await call("/api/bookings?scope=customer&limit=100", { token: tOther });
+          check(
+            "another customer's list contains only their own bookings",
+            otherList.status === 200 &&
+              (otherList.body?.bookings || []).every((b) => b.customerEmail === otherCustomer.email) &&
+              !(otherList.body?.bookings || []).some((b) => b._id === bookingId),
+            `got ${otherList.status}`,
+          );
+        } else {
+          check("second customer fixture available", false, "need two customer accounts");
+        }
+
+        // --- who can cancel: only the owning customer -------------------------
+        const noTokCancel = await cancel(bookingId);
+        check("PATCH cancel without token -> 401", noTokCancel.status === 401, `got ${noTokCancel.status}`);
+        const techCancel = await cancel(bookingId, tTechnician);
+        check("PATCH cancel as technician -> 403", techCancel.status === 403, `got ${techCancel.status}`);
+        const adminCancel = await cancel(bookingId, tAdmin);
+        check("PATCH cancel as admin -> 403", adminCancel.status === 403, `got ${adminCancel.status}`);
+        const badCancelId = await cancel("not-an-id", tCustomer);
+        check("cancel malformed booking id -> 400", badCancelId.status === 400, `got ${badCancelId.status}`);
+        const missingCancel = await cancel("000000000000000000000000", tCustomer);
+        check("cancel missing booking -> 404", missingCancel.status === 404, `got ${missingCancel.status}`);
+
+        // --- read back through the existing scoped endpoints ------------------
+        const mine = await call("/api/bookings?scope=customer&limit=100", { token: tCustomer });
+        check(
+          "customer's own list includes the new booking",
+          mine.status === 200 && (mine.body?.bookings || []).some((b) => b._id === bookingId),
+          `got ${mine.status}`,
+        );
+        const ownDetail = await call(`/api/bookings/${bookingId}`, { token: tCustomer });
+        check(
+          "customer GET own booking -> 200 requested",
+          ownDetail.status === 200 && ownDetail.body?.booking?.status === "requested",
+          `got ${ownDetail.status}`,
+        );
+        const techList = await call("/api/bookings?scope=technician&limit=100", { token: tTechnician });
+        check(
+          "technician's job list includes the assigned request",
+          techList.status === 200 && (techList.body?.bookings || []).some((b) => b._id === bookingId),
+          `got ${techList.status}`,
+        );
+        const adminList = await call("/api/bookings?scope=admin&limit=100", { token: tAdmin });
+        check(
+          "admin's booking list includes the request",
+          adminList.status === 200 && (adminList.body?.bookings || []).some((b) => b._id === bookingId),
+          `got ${adminList.status}`,
+        );
+
+        // --- cancel only while requested --------------------------------------
+        const cancelled = await cancel(bookingId, tCustomer);
+        check(
+          "customer cancels own requested booking -> 200 cancelled",
+          cancelled.status === 200 && cancelled.body?.booking?.status === "cancelled",
+          `got ${cancelled.status} status=${cancelled.body?.booking?.status}`,
+        );
+        check(
+          "cancel response keeps the rest of the document intact",
+          cancelled.body?.booking?.paymentStatus === "unpaid" &&
+            cancelled.body?.booking?.serviceTitle === svcPayload.title &&
+            new Date(cancelled.body?.booking?.updatedAt).getTime() >= new Date(booking.createdAt).getTime(),
+          JSON.stringify({ payment: cancelled.body?.booking?.paymentStatus }),
+        );
+        const afterCancelDb = await bookingsCol.findOne({ _id: new ObjectId(bookingId) });
+        check("cancelled status persisted in MongoDB", afterCancelDb?.status === "cancelled", `got ${afterCancelDb?.status}`);
+
+        const cancelAgain = await cancel(bookingId, tCustomer);
+        check("cancelling an already-cancelled booking -> 409", cancelAgain.status === 409, `got ${cancelAgain.status}`);
+
+        // a non-requested booking owned by this customer (seeded in-progress/completed)
+        const nonRequested = await bookingsCol.findOne({
+          customerEmail: customer.email,
+          status: { $nin: ["requested"] },
+        });
+        if (nonRequested) {
+          const res = await cancel(nonRequested._id.toString(), tCustomer);
+          check(
+            `cancelling a booking in status "${nonRequested.status}" -> 409`,
+            res.status === 409,
+            `got ${res.status}`,
+          );
+          const unchanged = await bookingsCol.findOne({ _id: nonRequested._id });
+          check(
+            "non-requested booking status is unchanged after refused cancel",
+            unchanged?.status === nonRequested.status,
+            `got ${unchanged?.status}`,
+          );
+        } else {
+          check("non-requested booking fixture available", false, "need an accepted/in-progress/completed booking");
+        }
+
+        // --- after cancellation the same service can be requested again --------
+        const rebook = await post(
+          {
+            ...validBooking,
+            preferredDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+            problemDescription: "The touch is broken.", // exactly 20 characters
+          },
+          tCustomer,
+        );
+        check(
+          "same service can be re-requested after cancellation -> 201",
+          rebook.status === 201 && rebook.body?.booking?.status === "requested",
+          `got ${rebook.status} ${rebook.body?.message || ""}`,
+        );
+        if (rebook.status === 201) {
+          const dup2 = await post(validBooking, tCustomer);
+          check("the new active request is again duplicate-protected -> 409", dup2.status === 409, `got ${dup2.status}`);
+        }
+      }
+
+      // --- cleanup: temp bookings + temp service ----------------------------
+      await bookingsCol.deleteMany({ serviceId });
+      await servicesCol.deleteOne({ _id: new ObjectId(serviceId) });
+      const leftover = await bookingsCol.countDocuments({ serviceId });
+      check("booking + service fixtures cleaned up", leftover === 0, `leftover=${leftover}`);
+    }
+  }
+
+  // ---- 8. payments ---------------------------------------------------------
+  console.log("\n8. payments");
   if (customer && technician && admin) {
     const cust = await call("/api/payments?scope=customer", { token: tCustomer });
     check(
@@ -368,8 +694,8 @@ async function main() {
     check("invalid scope -> 400", bad.status === 400, `got ${bad.status}`);
   }
 
-  // ---- 8. admin ------------------------------------------------------------
-  console.log("\n8. admin");
+  // ---- 9. admin ------------------------------------------------------------
+  console.log("\n9. admin");
   if (admin && customer) {
     const stats = await call("/api/admin/stats", { token: tAdmin });
     check(
@@ -396,8 +722,8 @@ async function main() {
     check("GET /api/admin/users as customer -> 403", listBlocked.status === 403, `got ${listBlocked.status}`);
   }
 
-  // ---- 9. services (writes, ownership, moderation) -------------------------
-  console.log("\n9. services (writes + moderation)");
+  // ---- 10. services (writes, ownership, moderation) ------------------------
+  console.log("\n10. services (writes + moderation)");
   if (customer && technician && admin) {
     const validService = {
       title: "Smoke Test Service",
@@ -702,8 +1028,8 @@ async function main() {
     }
   }
 
-  // ---- 10. zero residue ----------------------------------------------------
-  console.log("\n10. data integrity");
+  // ---- 11. zero residue ---------------------------------------------------
+  console.log("\n11. data integrity");
   {
     const counts1 = {
       user: await users.countDocuments(),

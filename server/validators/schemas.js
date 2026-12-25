@@ -187,3 +187,107 @@ export const uploadSchema = z.object({
     .max(13000000, "image: that file is too large (max ~9 MB)."),
   name: z.string().trim().max(100, "name: 100 characters or fewer.").optional(),
 });
+
+/* ====================================================================== *
+ * Bookings
+ * ====================================================================== */
+
+/**
+ * Booking lifecycle from the assignment state machine:
+ *   requested -> accepted -> in-progress -> completed
+ *   requested -> rejected   (technician declines)
+ *   requested -> cancelled  (customer cancels — only while requested)
+ * `completed`, `cancelled` and `rejected` are terminal.
+ */
+export const BOOKING_STATUSES = [
+  "requested",
+  "accepted",
+  "in-progress",
+  "completed",
+  "cancelled",
+  "rejected",
+];
+
+/**
+ * "Active" = still in the pipeline. A customer may hold only ONE active
+ * request per service; once a request is completed/cancelled/rejected a new
+ * request for the same service is allowed again.
+ */
+export const ACTIVE_BOOKING_STATUSES = ["requested", "accepted", "in-progress"];
+
+/** ISO date ("YYYY-MM-DD") or full ISO timestamp (optional zone). */
+const PREFERRED_DATE_RE =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * Parses a preferred date in a timezone-independent way:
+ *   - date-only values  -> UTC midnight
+ *   - timestamps without an explicit zone -> treated as UTC
+ * Returns null for malformed or impossible calendar dates (e.g. 2026-02-31).
+ */
+function parsePreferredDate(value) {
+  if (!PREFERRED_DATE_RE.test(value)) return null;
+  const [y, mo, day] = value.slice(0, 10).split("-").map(Number);
+  const probe = new Date(Date.UTC(y, mo - 1, day));
+  if (
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() !== mo - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const hasTime = value.includes("T");
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value);
+  const normalized = hasTime
+    ? hasZone
+      ? value
+      : `${value}Z`
+    : `${value}T00:00:00.000Z`;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Start of today in UTC — a preferred date may be today or later. */
+function startOfTodayUtc() {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+}
+
+/**
+ * POST /api/bookings — a customer requests an approved + available service.
+ *
+ * Only the customer's own input is accepted here. Everything else on the
+ * booking document (service + technician snapshot, customer identity,
+ * status "requested", paymentStatus "unpaid", finalAmount null, timestamps)
+ * is written by the controller — Zod strips any extra keys a client sends.
+ */
+export const bookingCreateSchema = z.object({
+  serviceId: z
+    .string({ message: "Invalid service id." })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, "Invalid service id."),
+  phone: z
+    .string({ message: "Phone number is required." })
+    .trim()
+    .regex(/^[+(\d][\d\s().-]{4,24}$/, "Enter a valid phone number."),
+  address: z
+    .string({ message: "Address is required." })
+    .trim()
+    .min(5, "Address must be at least 5 characters.")
+    .max(300, "Address must be 300 characters or fewer."),
+  preferredDate: z
+    .string({ message: "Preferred date is required." })
+    .trim()
+    .min(1, "Preferred date is required.")
+    .refine((value) => parsePreferredDate(value) !== null, "Enter a valid preferred date.")
+    .refine(
+      (value) => (parsePreferredDate(value)?.getTime() ?? 0) >= startOfTodayUtc(),
+      "Preferred date cannot be in the past.",
+    )
+    .transform((value) => parsePreferredDate(value)),
+  problemDescription: z
+    .string({ message: "Problem description is required." })
+    .trim()
+    .min(20, "Describe the problem in at least 20 characters.")
+    .max(2000, "Problem description must be 2000 characters or fewer."),
+});

@@ -12,18 +12,20 @@ app/page.js                  Home page (server component, fetches the live catal
 app/globals.css              Base styles (auth + catalog + details + dashboards)
 app/sign-in/page.js          Sign-in page
 app/sign-up/page.js          Sign-up page (customer | technician only)
-app/dashboard/page.js        Customer dashboard (session-gated)
+app/dashboard/page.js        Customer dashboard (session-gated, links to My bookings)
+app/dashboard/bookings/page.js   Customer: own bookings with status tabs + Cancel (requested only)
 app/technician/page.js       Technician dashboard (links to /technician/services)
 app/technician/services/page.js  My services: add/edit/delete, availability switch
 app/admin/page.js            Admin dashboard (links to /admin/services)
 app/admin/services/page.js   Service moderation: review, approve, reject
 app/services/page.js         Public catalog (search, category/mode/sort, pagination)
-app/services/[id]/page.js    Public service details (+ technician card, related)
+app/services/[id]/page.js    Public service details (+ request card, technician, related)
 app/services/[id]/not-found.js   Branded 404 for hidden/missing services
 app/api/auth/[...all]/route.js   BetterAuth handler (sign-in/up/out, get-session)
 app/api/token/route.js       POST: BetterAuth session -> JWT for the Express API
 components/auth-forms.js     Shared email/password forms + role picker
 components/auth-guard.js     Client session gate for dashboard pages
+components/booking-request.js  "Request this repair" card (sign-in state, form, success/active notice)
 components/service-card.js   Catalog card (image, chips, price, technician)
 components/service-form.js   Add/edit service modal with ImgBB image upload
 components/toast.js          Toast provider (success / error feedback)
@@ -33,6 +35,7 @@ lib/auth.js                  BetterAuth server config (MongoDB adapter, role hoo
 lib/auth-client.js           BetterAuth browser client
 lib/dns-fix.js               DNS self-heal (shared)
 lib/api.js                   API_URL + api() / getToken() / authedApi()
+lib/booking-validation.js    Booking status labels + request-form validation (mirrors server)
 lib/service-validation.js    Client-side service form validation + constants
 lib/format.js                Price / date formatting, initials helper
 lib/role-home.js             Role → landing page + safe ?redirectTo= check
@@ -65,6 +68,33 @@ scripts/dns-fix.cjs          NODE_OPTIONS preload for Next's child processes
 - The catalog, details page and technician info are rendered from the API on
   the server (`cache: "no-store"`), so listings approved/hidden in the
   dashboards show up immediately on refresh.
+
+## Customer booking flow
+
+| Route | Who | What |
+|---|---|---|
+| `/services/[id]` | public | "Request this repair" card: sign-in prompt for visitors, request form for customers, customer-only notice for technicians/admins |
+| `/dashboard/bookings` | customer | Own bookings only (`GET /api/bookings?scope=customer`), status tabs with counts, Cancel button only for `requested` bookings |
+
+- **Request form fields**: phone, service address, preferred date and problem
+  description (**minimum 20 characters**, live counter). Only **approved and
+  available** services can be requested; the server rejects anything else.
+- **What the customer does NOT send**: status, paymentStatus, price, service
+  title/image, technician or customer identity. The API writes
+  `status: "requested"`, `paymentStatus: "unpaid"`, `finalAmount: null`, takes
+  `customerName`/`customerEmail` from the database identity and copies the
+  service + technician snapshot from the live service document.
+- **Duplicate guard**: a customer may hold only one active request
+  (`requested` / `accepted` / `in-progress`) per service — the card detects an
+  existing active request and links to My bookings, and the API refuses
+  duplicates with 409.
+- **Cancel** is available only while the booking is still `requested`
+  (`PATCH /api/bookings/:id/cancel`); the button disappears for every other
+  status and the API refuses with 409. Customers can only ever see/cancel
+  their own bookings (API scoping + ownership checks, 403 otherwise).
+- **Role rules**: only `customer` accounts can create requests
+  (`requireRole("customer")` → 403 for technicians/admins); `/dashboard/bookings`
+  is wrapped in `AuthGuard roles={["customer"]}` for UX.
 
 ## Authentication (BetterAuth + JWT)
 
@@ -131,8 +161,9 @@ automatically, all no-ops on healthy networks:
 
 ## Remaining stages
 
-1. Dashboards: customer bookings/payments, technician jobs/earnings, admin
-   stats/users views (booking + payment stages)
-2. Booking flow + job detail + Stripe checkout return handling
+1. Dashboards: customer payments, technician jobs/earnings, admin
+   stats/users views (customer bookings is done)
+2. Booking status transitions (accept / reject / start / complete) + job
+   detail + Stripe checkout return handling
 3. Profile editing
 4. Styling stage (Tailwind/DaisyUI per assignment stack)

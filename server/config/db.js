@@ -117,6 +117,28 @@ async function connectDB() {
     .collection("bookings")
     .createIndex({ technicianEmail: 1, createdAt: -1 });
 
+  // At most one ACTIVE booking per customer + service (duplicate-request
+  // guard enforced at the database level as well as in the controller). If
+  // an existing dataset already violates it, boot still succeeds and the
+  // controller check keeps guarding new requests.
+  try {
+    await db.collection("bookings").createIndex(
+      { customerEmail: 1, serviceId: 1 },
+      {
+        unique: true,
+        name: "one_active_booking_per_service",
+        partialFilterExpression: {
+          status: { $in: ["requested", "accepted", "in-progress"] },
+        },
+      },
+    );
+  } catch (err) {
+    console.warn(
+      "Could not create the active-booking unique index (duplicate active bookings exist?):",
+      err.message,
+    );
+  }
+
   // Catalog listing + moderation queue.
   await db
     .collection("services")

@@ -1,16 +1,139 @@
 /**
- * Bookings controller — read side of the job pipeline.
- * (Create + status transitions land in the next stage; the status
- * state-machine lives with them.)
+ * Bookings controller — customer requests + the read side of the job pipeline.
+ *
+ * Security model (never trust the client):
+ *   - only customers can create/cancel (route-level `requireRole("customer")`)
+ *   - `customerName` / `customerEmail` come from `req.user` (re-read from
+ *     MongoDB by requireAuth), never from the request body
+ *   - service + technician details are copied from the live service document,
+ *     never accepted from the client
+ *   - `status`, `paymentStatus` and `finalAmount` are written by the server:
+ *     a new booking always starts `requested` / `unpaid` / `null`
+ *   - every read / cancel is scoped to the caller's own email
+ *
+ * Lifecycle (assignment state machine):
+ *   requested -> accepted -> in-progress -> completed
+ *   requested -> rejected | cancelled
+ * A customer can cancel only while the booking is still `requested`.
  */
 import { ObjectId } from "mongodb";
 import { ApiError } from "../middleware/error.js";
 import { collections } from "../config/db.js";
 import { parsePagination } from "../middleware/validate.js";
+import { ACTIVE_BOOKING_STATUSES } from "../validators/schemas.js";
 
 function parseId(id) {
   if (!ObjectId.isValid(id)) throw new ApiError(400, "Invalid booking id.");
   return new ObjectId(id);
+}
+
+const DUPLICATE_BOOKING_MESSAGE =
+  "You already have an active request for this service.";
+
+/**
+ * POST /api/bookings — a customer requests an approved + available service.
+ *
+ * Body (validated by bookingCreateSchema): serviceId, phone, address,
+ * preferredDate, problemDescription. Everything else on the document is a
+ * server-side snapshot of the service + technician or the caller's identity.
+ */
+export async function createBooking(req, res) {
+  const { serviceId, phone, address, preferredDate, problemDescription } = req.body;
+  const { services, bookings } = collections();
+
+  const service = await services.findOne({ _id: new ObjectId(serviceId) });
+  if (!service) throw new ApiError(404, "Service not found.");
+  if (service.approvalStatus !== "approved" || service.isAvailable !== true) {
+    throw new ApiError(400, "This service is not available for booking right now.");
+  }
+
+  // One active request per customer + service. Completed / cancelled /
+  // rejected requests are terminal and do not block a new request.
+  const activeDuplicate = await bookings.findOne({
+    customerEmail: req.user.email,
+    serviceId: String(service._id),
+    status: { $in: ACTIVE_BOOKING_STATUSES },
+  });
+  if (activeDuplicate) throw new ApiError(409, DUPLICATE_BOOKING_MESSAGE);
+
+  const now = new Date();
+  const booking = {
+    // --- service snapshot (copied from the service document) ---
+    serviceId: String(service._id),
+    serviceTitle: service.title,
+    serviceImage: service.image,
+    category: service.category,
+    basePrice: service.basePrice,
+    // --- technician snapshot ---
+    technicianName: service.technicianName,
+    technicianEmail: service.technicianEmail,
+    // --- customer identity (from the database-backed session) + request ---
+    customerName: req.user.name || "",
+    customerEmail: req.user.email,
+    customerPhone: phone,
+    address,
+    preferredDate,
+    problemDescription,
+    // --- workflow defaults (never taken from the body) ---
+    status: "requested",
+    finalAmount: null,
+    paymentStatus: "unpaid",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await bookings.insertOne(booking);
+  } catch (err) {
+    // Unique partial index on (customerEmail, serviceId) for active statuses
+    // closes the race between two simultaneous submissions.
+    if (err?.code === 11000) throw new ApiError(409, DUPLICATE_BOOKING_MESSAGE);
+    throw err;
+  }
+
+  res.status(201).json({
+    success: true,
+    message: "Repair request submitted. The technician will review it shortly.",
+    booking,
+  });
+}
+
+/**
+ * PATCH /api/bookings/:id/cancel — customers cancel their own booking, and
+ * ONLY while its status is still `requested` (409 otherwise).
+ * The update is conditional on the same status so two concurrent requests
+ * cannot both "succeed".
+ */
+export async function cancelBooking(req, res) {
+  const { bookings } = collections();
+  const _id = parseId(req.params.id);
+
+  const booking = await bookings.findOne({ _id });
+  if (!booking) throw new ApiError(404, "Booking not found.");
+  if (booking.customerEmail !== req.user.email) {
+    throw new ApiError(403, "Not your booking.");
+  }
+  if (booking.status !== "requested") {
+    throw new ApiError(
+      409,
+      `Only requested bookings can be cancelled (this booking is ${booking.status}).`,
+    );
+  }
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id, customerEmail: req.user.email, status: "requested" },
+    { $set: { status: "cancelled", updatedAt: new Date() } },
+    { returnDocument: "after" },
+  );
+  if (!updated) {
+    throw new ApiError(409, "Only requested bookings can be cancelled.");
+  }
+
+  res.json({
+    success: true,
+    message: "Booking cancelled.",
+    booking: updated,
+  });
 }
 
 /**

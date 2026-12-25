@@ -14,7 +14,7 @@ middleware/validate.js    validate / validateQuery (Zod), parsePagination, asser
 validators/schemas.js     Zod schemas for every incoming payload & query string
 controllers/*.js          One controller per resource
 routes/*.js               Router wiring (static paths registered before /:id)
-scripts/smoke.mjs         98-check API test suite (npm run test:api)
+scripts/smoke.mjs         144-check API test suite (145 with IMG_BB_API_KEY set)
 ```
 
 ## The four application collections
@@ -23,7 +23,7 @@ scripts/smoke.mjs         98-check API test suite (npm run test:api)
 |---|---|---|
 | `user` | BetterAuth | `email` (unique), `name`, `image`, **`role`** (customer/technician/admin), **`phone`**, **`area`**, **`bio`** — indexed on `email` |
 | `services` | this API | `title`, `category`, `description`, `image`, `basePrice`, `estimatedDuration`, `serviceMode`, `serviceArea`, `technicianName`, `technicianEmail` (**ownership → `user.email`**), `approvalStatus`, `isAvailable`, `createdAt` — indexed on `technicianEmail` + catalog list |
-| `bookings` | this API | `serviceId` (**→ `services._id`**), denormalised service/tech/customer fields, `customerEmail`/`technicianEmail` (**ownership → `user.email`**), `status` state-machine, `finalAmount`, `paymentStatus` — indexed on both ownership emails |
+| `bookings` | this API | `serviceId` (**→ `services._id`**), denormalised service/tech/customer fields, `customerEmail`/`technicianEmail` (**ownership → `user.email`**), `customerPhone`, `address`, `preferredDate`, `problemDescription`, `status` state-machine, `finalAmount`, `paymentStatus` — indexed on both ownership emails + a **unique partial index on `(customerEmail, serviceId)`** for active statuses (one active request per customer per service) |
 | `payments` | this API | `bookingId` (**→ `bookings._id`**), `amount`, `transactionId`, `stripeSessionId` **UNIQUE** (one payment per checkout session), `paidAt` |
 
 BetterAuth additionally owns `session`, `account`, `verification` — this API never writes to them.
@@ -52,6 +52,19 @@ BetterAuth additionally owns `session`, `account`, `verification` — this API n
 - **ImgBB uploads** go through the JWT-protected server proxy
   (`POST /api/upload/imgbb`); the browser never sees `IMG_BB_API_KEY`. The
   payload is validated before the key check (invalid → 400, unconfigured → 503).
+- **Bookings** (`POST /api/bookings`, `PATCH /api/bookings/:id/cancel`) are
+  **customer-only** (`requireAuth` + `requireRole("customer")`; technicians and
+  admins get 403). The request body is limited to `serviceId`, `phone`,
+  `address`, `preferredDate` and `problemDescription` (min 20 chars) — Zod
+  strips everything else. Customer identity (`customerName`, `customerEmail`)
+  comes from `req.user`; service + technician fields are copied from the live
+  service document; `status: "requested"`, `paymentStatus: "unpaid"`,
+  `finalAmount: null` and timestamps are always set by the server. Only
+  **approved + available** services can be requested. One active request
+  (`requested` / `accepted` / `in-progress`) per customer per service is
+  refused with 409 (also enforced by the unique partial index). Customers can
+  cancel **only their own booking and only while `status === "requested"`**
+  (403 for other customers, 409 for any other status).
 
 ## Environment
 
@@ -76,7 +89,7 @@ proxy. Later stages add `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
 npm install
 npm start          # node index.js   (boots: assertEnv → connectDB → listen)
 npm run dev        # node --watch index.js
-npm run test:api   # 98-check smoke suite (99 with IMG_BB_API_KEY set) — server must be running
+npm run test:api   # 144-check smoke suite (145 with IMG_BB_API_KEY set) — server must be running
 ```
 
 ### Troubleshooting: `querySrv ECONNREFUSED … 127.0.0.1`
@@ -114,8 +127,10 @@ three-layer version — see `client/README.md`.)
 | POST | `/api/upload/imgbb` | technician or admin | server-side ImgBB upload (base64 data URL or image URL) → `https` URL |
 | GET | `/api/admin/services` | admin | every listing + per-status counts (`status`, `q`, `page`, `limit`) |
 | PATCH | `/api/admin/services/:id` | admin | moderation: `{ approvalStatus: "approved" \| "rejected" }` |
+| POST | `/api/bookings` | customer | request an approved + available service → `status: "requested"`, `paymentStatus: "unpaid"`; snapshot copied from the service; duplicate active request → 409 |
 | GET | `/api/bookings?scope=` | Bearer | customer/technician/admin scoping |
 | GET | `/api/bookings/:id` | Bearer | customer, assigned technician or admin |
+| PATCH | `/api/bookings/:id/cancel` | customer (owner) | cancel own booking — only while `status === "requested"` (409 otherwise) |
 | GET | `/api/payments?scope=` | Bearer | receipts / earnings / revenue |
 | GET | `/api/admin/stats` | admin | aggregates over all 4 collections |
 | GET | `/api/admin/users` | admin | paginated user list (no auth internals) |
@@ -133,7 +148,8 @@ webhook against the **deployed** URL.
 1. **Payments**: Stripe checkout / verify / webhook (webhook route must be
    registered *before* `express.json` so the raw body is available for
    signature verification) + `stripe` dependency.
-2. **Booking pipeline**: create + status state-machine (`NEXT_STATUS`).
-3. **Dashboards**: customer bookings/payments, technician jobs/earnings,
-   admin stats / user-role management UI.
+2. **Booking status transitions**: technician accept / reject / start /
+   complete (`NEXT_STATUS`) on top of the create + cancel flow.
+3. **Dashboards**: technician jobs/earnings, customer payments, admin stats /
+   user-role management UI (customer bookings list is done).
 4. **Profile editing** UI.

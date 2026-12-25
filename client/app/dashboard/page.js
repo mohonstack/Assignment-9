@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import Link from "next/link"
 
 import { AuthGuard } from "@/components/auth-guard"
 import { SignOutButton } from "@/components/sign-out-button"
@@ -70,6 +71,25 @@ function DashboardInner() {
               you stay signed in.
             </p>
             <SignOutButton />
+          </section>
+
+          <section className="card">
+            <h3>Repairs &amp; bookings</h3>
+            <p className="meta">
+              {(user?.role || "customer") === "customer"
+                ? "Request approved services and track every repair request in one place."
+                : "Browse approved services in the public catalog."}
+            </p>
+            <div className="row-actions">
+              {(user?.role || "customer") === "customer" && (
+                <Link href="/dashboard/bookings" className="btn-primary btn-sm">
+                  My bookings
+                </Link>
+              )}
+              <Link href="/services" className="btn-ghost btn-sm">
+                Browse services
+              </Link>
+            </div>
           </section>
 
           <section className="card">
