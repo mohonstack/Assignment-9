@@ -30,6 +30,7 @@ import {
 } from "./middleware/error.js";
 import { assertEnv } from "./middleware/validate.js";
 import { connectDB } from "./config/db.js";
+import { handleStripeWebhook } from "./controllers/payments.controller.js";
 import apiRoutes from "./routes/index.js";
 
 const app = express();
@@ -67,9 +68,15 @@ app.use((req, res, next) => {
   next();
 });
 
-/* ---- JSON body parsing ---------------------------------------------------- *
- * NOTE (next stage): the Stripe webhook route must be registered BEFORE this
- * line with express.raw(), because signature verification needs the raw body. */
+/* ---- Stripe webhook (raw body BEFORE express.json) ----------------------- *
+ * Signature verification requires the exact unparsed request bytes. */
+app.post(
+  "/api/payments/webhook",
+  express.raw({ type: "application/json" }),
+  handleStripeWebhook,
+);
+
+/* ---- JSON body parsing ---------------------------------------------------- */
 app.use(express.json({ limit: "10mb" }));
 
 /* ---- System routes -------------------------------------------------------- */
@@ -109,6 +116,8 @@ app.get("/api", (req, res) => {
       "GET /api/customer/stats (customer)",
       "GET /api/payments",
       "POST /api/payments/checkout (customer)",
+      "POST /api/payments/verify (customer)",
+      "POST /api/payments/webhook (Stripe signature)",
       "GET /api/admin/stats",
       "GET /api/admin/users (admin)",
       "PATCH /api/admin/users/:id/role (admin)",

@@ -109,6 +109,19 @@ async function connectDB() {
     .collection("payments")
     .createIndex({ stripeSessionId: 1 }, { unique: true });
 
+  // Unique booking id => even if two checkout sessions exist for the same
+  // booking, at most one payment document can ever be saved for it.
+  try {
+    await db
+      .collection("payments")
+      .createIndex({ bookingId: 1 }, { unique: true, name: "one_payment_per_booking" });
+  } catch (err) {
+    console.warn(
+      "Could not create the one-payment-per-booking unique index:",
+      err.message,
+    );
+  }
+
   // Booking ownership lookups (customer dashboard / technician job list).
   await db
     .collection("bookings")

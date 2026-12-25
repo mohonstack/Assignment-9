@@ -1049,11 +1049,16 @@ async function main() {
           `${JSON.stringify(custStats2.body?.stats)}`,
         );
 
-        // Eligible booking -> honest 503 when Stripe is not configured
+        // Eligible booking -> 201 (real Stripe TEST session) or 503 (unconfigured)
         const eligible = await checkout({ bookingId }, tCustomer);
         check(
-          "POST checkout for completed+unpaid booking -> 503 (Stripe not configured)",
-          eligible.status === 503,
+          "POST checkout for completed+unpaid booking -> 201 (Stripe TEST) or 503 (unconfigured)",
+          eligible.status === 503 ||
+            (eligible.status === 201 &&
+              typeof eligible.body?.sessionId === "string" &&
+              eligible.body.sessionId.startsWith("cs_test_") &&
+              typeof eligible.body?.url === "string" &&
+              eligible.body.url.startsWith("https://checkout.stripe.com/")),
           `got ${eligible.status} ${eligible.body?.message || ""}`,
         );
 
@@ -1062,6 +1067,27 @@ async function main() {
         check(
           "POST checkout for already-paid booking -> 409",
           (await checkout({ bookingId }, tCustomer)).status === 409,
+        );
+
+        // Verify endpoint guards (customer-only, TEST session id only)
+        const verify = (body, token) => call("/api/payments/verify", { method: "POST", token, body });
+        check("POST verify without token -> 401", (await verify({ sessionId: "cs_test_1234567890" })).status === 401);
+        check("POST verify as technician -> 403", (await verify({ sessionId: "cs_test_1234567890" }, tTechnician)).status === 403);
+        check("POST verify live session id rejected -> 400", (await verify({ sessionId: "cs_live_1234567890" }, tCustomer)).status === 400);
+        check("POST verify malformed session id -> 400", (await verify({ sessionId: "bad" }, tCustomer)).status === 400);
+        const verifyUnconfigured = await verify({ sessionId: "cs_test_1234567890" }, tCustomer);
+        check(
+          "POST verify valid TEST session id -> 503 (no key) or 400 (Stripe)",
+          verifyUnconfigured.status === 503 || verifyUnconfigured.status === 400,
+          `got ${verifyUnconfigured.status}`,
+        );
+
+        // Webhook endpoint guard (unconfigured 503 or missing sig 400)
+        const wh = await call("/api/payments/webhook", { method: "POST", body: { type: "checkout.session.completed" } });
+        check(
+          "POST webhook without secret/signature -> 503 or 400",
+          wh.status === 503 || wh.status === 400,
+          `got ${wh.status}`,
         );
       }
 

@@ -317,6 +317,22 @@ export const paymentCheckoutSchema = z.object({
     .regex(/^[a-f\d]{24}$/i, "Invalid booking id."),
 });
 
+/**
+ * POST /api/payments/verify — customer verifies a Stripe TEST checkout session
+ * after returning to /payment/success. Rejects live session ids outright.
+ */
+export const paymentVerifySchema = z.object({
+  sessionId: z
+    .string({ message: "Stripe session id is required." })
+    .trim()
+    .min(10, "Invalid Stripe session id.")
+    .max(255, "Invalid Stripe session id.")
+    .refine(
+      (value) => value.startsWith("cs_test_"),
+      "Only Stripe TEST mode checkout sessions (cs_test_…) are accepted.",
+    ),
+});
+
 /* ====================================================================== *
  * Admin — user role management
  * ====================================================================== */
