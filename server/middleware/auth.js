@@ -93,3 +93,75 @@ export async function optionalAuth(req, res, next) {
     next();
   });
 }
+
+/**
+ * Verifies the Bearer JWT and attaches `req.user` from the database.
+ * Throws 401 for missing/invalid/expired tokens or deleted accounts.
+ * This is the low-level primitive; the role-specific verifiers below build on it.
+ */
+export async function verifyToken(req, res, next) {
+  try {
+    const header = req.headers.authorization || "";
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : null;
+    if (!token) throw new ApiError(401, "You must be signed in.");
+
+    let payload;
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (err) {
+      throw new ApiError(
+        401,
+        err.name === "TokenExpiredError"
+          ? "Session expired. Please sign in again."
+          : "Invalid session.",
+      );
+    }
+
+    const { users } = collections();
+    const user = await users.findOne({ email: payload.email });
+    if (!user) {
+      throw new ApiError(
+        401,
+        "This account no longer exists. Please sign in again.",
+      );
+    }
+
+    req.user = {
+      email: user.email,
+      name: user.name || "",
+      image: user.image || "",
+      role: KNOWN_ROLES.includes(user.role) ? user.role : "customer",
+      phone: user.phone || "",
+      area: user.area || "",
+      bio: user.bio || "",
+    };
+
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Guards a route to a single customer role. */
+export function verifyCustomer(req, res, next) {
+  if (!req.user || req.user.role !== "customer") {
+    return next(new ApiError(403, "Customers only."));
+  }
+  next();
+}
+
+/** Guards a route to a single technician role. */
+export function verifyTechnician(req, res, next) {
+  if (!req.user || req.user.role !== "technician") {
+    return next(new ApiError(403, "Technicians only."));
+  }
+  next();
+}
+
+/** Guards a route to a single admin role. */
+export function verifyAdmin(req, res, next) {
+  if (!req.user || req.user.role !== "admin") {
+    return next(new ApiError(403, "Admins only."));
+  }
+  next();
+}

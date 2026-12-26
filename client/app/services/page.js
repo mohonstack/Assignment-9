@@ -2,12 +2,13 @@ import Link from "next/link"
 
 import { API_URL } from "@/lib/api"
 import { CATEGORIES, SERVICE_MODES } from "@/lib/service-validation"
+import { SiteShell } from "@/components/site-shell"
 import { ServiceCard } from "@/components/service-card"
 
 export const metadata = {
-  title: "Services — FixMate",
+  title: "Repair services — FixMate",
   description:
-    "Browse approved, available repair services from verified FixMate technicians.",
+    "Search and filter approved, available repair services by category, service mode, and price from verified FixMate technicians.",
 }
 
 const SORTS = [
@@ -97,133 +98,160 @@ export default async function ServicesPage({ searchParams }) {
 
   const active = { q, category, mode, sort }
   const hasFilters = Boolean(q) || category !== "all" || mode !== "all" || sort !== "newest"
+  const displayCategories = categories.length > 0 ? categories : CATEGORIES
 
   return (
-    <main className="section">
-      <div className="container-page">
-        <div className="page-head">
-          <div>
-            <p className="section-eyebrow">Catalog</p>
-            <h1>Repair services</h1>
-            <p className="page-sub">
-              Approved, available services from verified FixMate technicians.
-            </p>
-          </div>
+    <SiteShell>
+      <section className="fm-subhero">
+        <div className="fm-hero-grid-bg" aria-hidden="true" />
+        <div className="container-page fm-subhero-inner">
+          <p className="fm-eyebrow fm-eyebrow-light">Catalog</p>
+          <h1>Find the right repair service</h1>
+          <p className="fm-sub-light">
+            Every listing below is admin-approved and currently available from verified FixMate
+            technicians.
+          </p>
         </div>
+      </section>
 
-        <form className="filter-bar" method="GET" action="/services" role="search">
-          <input
-            className="input filter-search"
-            type="search"
-            name="q"
-            placeholder="Search by service, technician or area…"
-            aria-label="Search services"
-            defaultValue={q}
-          />
-          <select className="input filter-select" name="category" defaultValue={category} aria-label="Category">
-            <option value="all">All categories</option>
-            {CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-          <select className="input filter-select" name="mode" defaultValue={mode} aria-label="Service mode">
-            <option value="all">All modes</option>
-            {SERVICE_MODES.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <select className="input filter-select" name="sort" defaultValue={sort} aria-label="Sort order">
-            {SORTS.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-          <button className="btn-primary btn-sm filter-apply" type="submit">
-            Apply
-          </button>
-        </form>
+      <section className="fm-section fm-catalog-section">
+        <div className="container-page">
+          <form className="fm-filter-panel" method="GET" action="/services" role="search">
+            <input
+              className="input filter-search"
+              type="search"
+              name="q"
+              placeholder="Search service, technician or area…"
+              aria-label="Search services"
+              defaultValue={q}
+            />
+            <select
+              className="input filter-select"
+              name="category"
+              defaultValue={category}
+              aria-label="Category"
+            >
+              <option value="all">All categories</option>
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              className="input filter-select"
+              name="mode"
+              defaultValue={mode}
+              aria-label="Service mode"
+            >
+              <option value="all">All modes</option>
+              {SERVICE_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <select
+              className="input filter-select"
+              name="sort"
+              defaultValue={sort}
+              aria-label="Sort order"
+            >
+              {SORTS.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <button className="btn-fm btn-fm-primary btn-fm-sm fm-filter-btn" type="submit">
+              Apply filters
+            </button>
+          </form>
 
-        {categories.length > 0 && (
-          <div className="chip-row" aria-label="Filter by category">
+          <div className="fm-chip-row" aria-label="Filter by category">
             <Link
               href={catalogHref({ ...active, category: "all", page: 1 })}
-              className={`chip-link${category === "all" ? " chip-link-active" : ""}`}
+              className={`fm-chip-link${category === "all" ? " fm-chip-link-active" : ""}`}
             >
               All
             </Link>
-            {categories.map((c) => (
+            {displayCategories.map((c) => (
               <Link
                 key={c}
                 href={catalogHref({ ...active, category: c, page: 1 })}
-                className={`chip-link${category === c ? " chip-link-active" : ""}`}
+                className={`fm-chip-link${category === c ? " fm-chip-link-active" : ""}`}
               >
                 {c}
               </Link>
             ))}
           </div>
-        )}
 
-        {error ? (
-          <div className="state error">{error}</div>
-        ) : services.length === 0 ? (
-          <div className="state">
-            <p>No services match your filters.</p>
-            <Link href="/services" className="state-link">
-              Clear filters
-            </Link>
-          </div>
-        ) : (
-          <>
-            <p className="result-count">
-              {total} service{total === 1 ? "" : "s"} found
-              {q ? (
-                <>
-                  {" "}
-                  for “<strong>{q}</strong>”
-                </>
-              ) : null}
-            </p>
-            <div className="grid">
-              {services.map((service) => (
-                <ServiceCard key={service._id} service={service} />
-              ))}
+          {error ? (
+            <div className="state error">{error}</div>
+          ) : services.length === 0 ? (
+            <div className="state">
+              <p>No services match your current filters.</p>
+              <Link href="/services" className="btn-fm btn-fm-outline btn-fm-sm">
+                Clear all filters
+              </Link>
             </div>
-
-            {pages > 1 && (
-              <nav className="pagination" aria-label="Pagination">
-                {page > 1 ? (
-                  <Link className="page-btn" href={catalogHref({ ...active, page: page - 1 })}>
-                    ← Previous
+          ) : (
+            <>
+              <div className="fm-results-bar">
+                <p className="result-count">
+                  Showing <strong>{services.length}</strong> of <strong>{total}</strong> service
+                  {total === 1 ? "" : "s"}
+                  {q ? (
+                    <>
+                      {" "}
+                      for “<strong>{q}</strong>”
+                    </>
+                  ) : null}
+                  {category !== "all" ? (
+                    <>
+                      {" "}
+                      in <strong>{category}</strong>
+                    </>
+                  ) : null}
+                </p>
+                {hasFilters ? (
+                  <Link href="/services" className="fm-inline-link">
+                    Reset filters
                   </Link>
-                ) : (
-                  <span className="page-btn page-disabled">← Previous</span>
-                )}
-                <span className="page-info">
-                  Page {page} of {pages}
-                </span>
-                {page < pages ? (
-                  <Link className="page-btn" href={catalogHref({ ...active, page: page + 1 })}>
-                    Next →
-                  </Link>
-                ) : (
-                  <span className="page-btn page-disabled">Next →</span>
-                )}
-              </nav>
-            )}
+                ) : null}
+              </div>
 
-            {hasFilters && (
-              <p className="filter-reset">
-                <Link href="/services">Reset all filters</Link>
-              </p>
-            )}
-          </>
-        )}
-      </div>
-    </main>
+              <div className="fm-service-grid">
+                {services.map((service) => (
+                  <ServiceCard key={service._id} service={service} />
+                ))}
+              </div>
+
+              {pages > 1 ? (
+                <nav className="pagination" aria-label="Pagination">
+                  {page > 1 ? (
+                    <Link className="page-btn" href={catalogHref({ ...active, page: page - 1 })}>
+                      ← Previous
+                    </Link>
+                  ) : (
+                    <span className="page-btn page-disabled">← Previous</span>
+                  )}
+                  <span className="page-info">
+                    Page {page} of {pages}
+                  </span>
+                  {page < pages ? (
+                    <Link className="page-btn" href={catalogHref({ ...active, page: page + 1 })}>
+                      Next →
+                    </Link>
+                  ) : (
+                    <span className="page-btn page-disabled">Next →</span>
+                  )}
+                </nav>
+              ) : null}
+            </>
+          )}
+        </div>
+      </section>
+    </SiteShell>
   )
 }
