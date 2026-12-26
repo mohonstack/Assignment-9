@@ -38,16 +38,38 @@ const app = express();
 /* ---- CORS: allow-list from environment variables ------------------------- *
  * CLIENT_URL is a comma separated list of permitted client origins.
  * No Origin header = server-to-server / curl / Stripe webhook → allowed.
- * credentials:false — the API authenticates with a Bearer token, not cookies. */
+ * credentials:false — the API authenticates with a Bearer token, not cookies.
+ *
+ * Outside production, any loopback origin (http://localhost:<any port>,
+ * http://127.0.0.1:<any port>, http://[::1]:<any port>) is allowed too: Next
+ * picks 3001/3002… when 3000 is already taken by another dev server, and a
+ * stale CLIENT_URL then turns every browser call into a CORS 403 that the
+ * client can only surface as "Failed to fetch". Production stays strict. */
 const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:3000")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
+const allowLoopbackDev = process.env.NODE_ENV !== "production";
+
+function isLoopbackOrigin(origin) {
+  try {
+    const url = new URL(origin);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 app.use(
   cors({
     origin(origin, callback) {
       if (!origin || allowedOrigins.includes(origin))
+        return callback(null, true);
+      if (allowLoopbackDev && isLoopbackOrigin(origin))
         return callback(null, true);
       callback(new ApiError(403, `Origin ${origin} is not allowed by CORS`));
     },

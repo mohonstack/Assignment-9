@@ -35,7 +35,9 @@ BetterAuth additionally owns `session`, `account`, `verification` — this API n
 - Unknown/legacy role values (e.g. old `seeker` rows) are normalised to `customer`,
   so they can never satisfy a privileged `requireRole(...)`.
 - CORS allow-list comes from `CLIENT_URL` (env), `credentials: false` —
-  the API authenticates with a Bearer token, not cookies.
+  the API authenticates with a Bearer token, not cookies. Outside production
+  any loopback origin (`localhost` / `127.0.0.1` / `[::1]`, any port) is also
+  accepted, so a dev server that fell back to 3001/3002 keeps working.
 - All input validated with Zod (`validate` for bodies, `validateQuery` for queries).
 - Boot fails fast when `MONGODB_URI` or `JWT_SECRET` is missing (`assertEnv`).
 - **Services ownership** is taken from `req.user` (re-read from MongoDB), never
